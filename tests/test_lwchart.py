@@ -64,3 +64,10 @@ def test_weekly_drawings_and_theme():
     assert data["decimals"] == 2
     assert dict(data["mas"])[120] == ui._TOKENS["ink"][1]
     assert data["theme"]["dark"] is True
+
+
+def test_ruler_tool_is_in_chart():
+    doc = lwchart.html(lwchart.payload(_df(), interval="1d", days=365, drawings=[], name="A", symbol="AAPL",
+                                       currency="USD", dark=False))
+    assert 'id="ruler"' in doc and "등락률 재기" in doc
+    assert "attachPrimitive" in doc  # 잰 구간을 차트 위에 그려요
