@@ -150,11 +150,17 @@ body{display:flex;flex-direction:column;font:13px/1.45 -apple-system,BlinkMacSys
 #ma button{font:inherit;font-size:13px;border-radius:999px;padding:4px 10px;min-height:30px;cursor:pointer;background:none;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
 #ma button i{width:10px;height:3px;border-radius:2px}
 #ma button[aria-pressed=false]{opacity:.38}
+#ruler{font:inherit;font-size:13px;border-radius:999px;padding:4px 11px;min-height:30px;cursor:pointer;background:none;display:flex;align-items:center;gap:6px;color:inherit}
+#ruler[aria-pressed=true]{background:#007AFF;border-color:#007AFF!important;color:#fff}
+#ruler svg{width:16px;height:16px}
+#tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px}
+#rh{opacity:.75}
 #wrap{position:relative;flex:1 1 auto}
 #chart{position:absolute;inset:0}
 #err{padding:20px 4px}
 </style></head><body>
-<div id="lg"><div id="nm"></div><div class="row" id="ohlc"></div><div id="ma"></div></div>
+<div id="lg"><div id="nm"></div><div class="row" id="ohlc"></div><div id="ma"></div>
+<div id="tools"><button id="ruler" type="button" aria-pressed="false" title="눌러서 켠 뒤 차트에서 시작점과 끝점을 차례로 누르세요 (Esc: 지우기)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><g transform="rotate(-30 12 12)"><rect x="2.5" y="8" width="19" height="8" rx="1.5"/><path d="M6.5 8v3M9.5 8v4.5M12.5 8v3M15.5 8v4.5M18.5 8v3"/></g></svg><span>등락률 재기</span></button><span id="rh"></span></div></div>
 <div id="wrap"><div id="chart"></div></div>
 <script>const D = __DATA__;</script>
 <script src="__LWC_URL__"></script>
@@ -244,6 +250,71 @@ else if (P.length === 2) P[1].setHeight(Math.round(H * 0.2));
 const last = B.t[N - 1];
 if (D.days == null) chart.timeScale().fitContent();
 else chart.timeScale().setVisibleRange({ from: Math.max(B.t[0], last - D.days * 86400), to: last });
+
+// ── 등락률 재기(자): 시작점·끝점을 차례로 누르면 그 사이 등락률·가격 차이·기간을 보여줘요 ──
+const R = { on: false, a: null, b: null, done: false };
+const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${a})`; };
+const sign = x => (x >= 0 ? '+' : '');
+function rulerText() {
+  const pct = (R.b.p / R.a.p - 1) * 100, diff = R.b.p - R.a.p;
+  const cl = l => Math.max(0, Math.min(N - 1, Math.round(l)));
+  const nb = Math.round(R.b.l) - Math.round(R.a.l), dd = Math.round(Math.abs(B.t[cl(R.b.l)] - B.t[cl(R.a.l)]) / 86400);
+  return [`${sign(pct)}${pct.toFixed(2)}%  (${sign(diff)}${fmt.format(diff)})`, intra || !dd ? `${Math.abs(nb)}봉` : `${Math.abs(nb)}봉 · ${dd}일`, pct];
+}
+function drawRuler(target) {
+  if (!R.a || !R.b) return;
+  target.useMediaCoordinateSpace(({ context: c, mediaSize: m }) => {
+    const ts = chart.timeScale(), x1 = ts.logicalToCoordinate(R.a.l), x2 = ts.logicalToCoordinate(R.b.l);
+    const y1 = candle.priceToCoordinate(R.a.p), y2 = candle.priceToCoordinate(R.b.p);
+    if ([x1, x2, y1, y2].some(v => v === null)) return;
+    const [l1, l2, pct] = rulerText(), col = pct >= 0 ? UP : DOWN;
+    const L0 = Math.min(x1, x2), T0 = Math.min(y1, y2), W = Math.abs(x2 - x1), Hh = Math.abs(y2 - y1);
+    c.save();
+    c.fillStyle = rgba(col, T.dark ? 0.22 : 0.13); c.fillRect(L0, T0, W, Hh);
+    c.strokeStyle = col; c.lineWidth = 1.5;
+    const arrow = (xa, ya, xb, yb) => { c.beginPath(); c.moveTo(xa, ya); c.lineTo(xb, yb); c.stroke();
+      const g = Math.atan2(yb - ya, xb - xa), k = 6; if (Math.hypot(xb - xa, yb - ya) < 10) return;
+      c.beginPath(); c.moveTo(xb, yb); c.lineTo(xb - k * Math.cos(g - 0.5), yb - k * Math.sin(g - 0.5));
+      c.moveTo(xb, yb); c.lineTo(xb - k * Math.cos(g + 0.5), yb - k * Math.sin(g + 0.5)); c.stroke(); };
+    const xm = (x1 + x2) / 2, ym = (y1 + y2) / 2;
+    arrow(xm, y1, xm, y2); arrow(x1, ym, x2, ym);
+    c.font = '600 12px -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif';
+    const w = Math.max(c.measureText(l1).width, c.measureText(l2).width) + 16, h = 38;
+    let bx = Math.min(Math.max(xm - w / 2, 2), m.width - w - 2);
+    let by = pct >= 0 ? T0 - h - 6 : T0 + Hh + 6;
+    if (by < 2) by = T0 + Hh + 6; if (by + h > m.height - 2) by = Math.max(2, T0 - h - 6);
+    c.fillStyle = col; c.beginPath(); c.roundRect ? c.roundRect(bx, by, w, h, 7) : c.rect(bx, by, w, h); c.fill();
+    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(l1, bx + w / 2, by + 12); c.font = '12px -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif'; c.fillText(l2, bx + w / 2, by + 27);
+    c.restore();
+  });
+}
+const rulerPrim = { req: null, attached(p) { this.req = p.requestUpdate; }, detached() { this.req = null; }, updateAllViews() {},
+  paneViews() { return [{ zOrder: () => 'top', renderer: () => ({ draw: drawRuler }) }]; } };
+candle.attachPrimitive(rulerPrim);
+const redraw = () => rulerPrim.req && rulerPrim.req();
+function hint() {
+  $('rh').textContent = !R.on ? '' : !R.a ? '차트에서 시작점을 누르세요' : !R.done ? '끝점을 누르세요' : `${rulerText()[0]} · 다시 누르면 새로 재요`;
+}
+function rulerOff() { R.a = R.b = null; R.done = false; redraw(); hint(); }
+$('ruler').style.border = `1px solid ${T.line}`;
+$('ruler').addEventListener('click', () => { R.on = !R.on; $('ruler').setAttribute('aria-pressed', R.on); rulerOff(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') rulerOff(); });
+const pointAt = p => { if (!p.point || (p.paneIndex !== undefined && p.paneIndex !== 0)) return null;
+  const l = chart.timeScale().coordinateToLogical(p.point.x), pr = candle.coordinateToPrice(p.point.y);
+  return l === null || pr === null || !(pr > 0) ? null : { l: Math.round(l), p: pr }; };
+// 누르기는 직접 받아요 (차트 자체 클릭 알림은 0.5초 안에 다시 누르면 빠져요). 끌어서 옮긴 건 누르기로 치지 않아요.
+let down = null;
+$('chart').addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY }; }, true);
+$('chart').addEventListener('pointerup', e => {
+  if (!R.on || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+  const r = $('chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (y > chart.panes()[0].getHeight() || x > r.width - chart.priceScale('right').width()) return;
+  const q = pointAt({ point: { x, y }, paneIndex: 0 }); if (!q) return;
+  if (!R.a || R.done) { R.a = q; R.b = { ...q }; R.done = false; } else { R.b = q; R.done = true; }
+  redraw(); hint();
+}, true);
+chart.subscribeCrosshairMove(p => { if (R.on && R.a && !R.done) { const q = pointAt(p); if (q) { R.b = q; redraw(); hint(); } } });
 
 // 위쪽 값 표시 (커서·손가락이 있는 봉, 없으면 마지막 봉)
 const idx = new Map(B.t.map((t, i) => [t, i]));

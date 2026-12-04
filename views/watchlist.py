@@ -136,7 +136,8 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
         lwchart.render(df, interval=interval, days=days, drawings=drawings, name=current["name"],
                        symbol=sym, currency=symbols.currency_for(sym))
         st.caption("좌우로 끌어 옮기고, 휠이나 두 손가락으로 확대해요. 가격 축을 위아래로 끌면 늘어나요. "
-                   "이동평균선 단추를 누르면 켜고 꺼요. 추세선·메모·구간 등락률은 아래 ‘차트에 추가’에서 저장해요.")
+                   "이동평균선 단추를 누르면 켜고 꺼요. ‘등락률 재기’를 켜고 시작점과 끝점을 누르면 그 사이 등락률이 보여요(저장 안 됨). "
+                   "남겨 둘 추세선·메모·구간 등락률은 아래 ‘차트에 추가’에서 저장해요.")
 
         in_watch = sym in set(watch["symbol"])
         a1, a2 = st.columns(2)
