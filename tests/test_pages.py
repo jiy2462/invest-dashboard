@@ -32,6 +32,10 @@ def test_search_chart_watchlist_and_drawings():
     at.button[0].click().run()  # 차트 보기
     assert not at.exception
     assert at.session_state.chart_symbol["symbol"] == "005930.KS"
+    # 차트는 Lightweight Charts(iframe)로 그려요
+    frames = at.get("iframe")
+    assert frames and "lightweight-charts@" in frames[0].proto.srcdoc
+    assert "005930.KS" in frames[0].proto.srcdoc
 
     # 관심종목 추가
     [b for b in at.button if b.label == "관심종목에 추가"][0].click().run()

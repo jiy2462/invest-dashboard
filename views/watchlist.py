@@ -1,7 +1,7 @@
 import pandas as pd
 import streamlit as st
 
-from lib import charting, symbols
+from lib import charting, lwchart, symbols
 from lib import watchlist as wl
 from lib.market import fetch_yf_ohlc_cached
 
@@ -111,19 +111,17 @@ else:
     st.divider()
 
 # ── 차트 ───────────────────────────────────────────────────
-# 봉·기간·이동평균선을 바꿀 때는 이 부분만 다시 그려요 (관심종목 표는 그대로)
+# 봉·기간을 바꿀 때는 이 부분만 다시 그려요 (관심종목 표는 그대로)
 @st.fragment
 def chart_section(current: dict, watch: pd.DataFrame) -> None:
     sym = current["symbol"]
-    c1, c2, c3 = st.columns([1, 1, 3])
+    c1, c2, _ = st.columns([1, 1, 3])
     interval_label = c1.selectbox("봉", list(charting.INTERVALS), index=1)
     interval = charting.INTERVALS[interval_label]
     period_opts = ["1개월"] if interval == "30m" else list(charting.PERIODS)
     period_label = c2.selectbox("기간", period_opts, index=0 if interval == "30m" else 3,
                                 help="30분봉은 최근 60일까지만 제공돼요")
     days = 60 if interval == "30m" else charting.PERIODS[period_label]
-    mas = c3.multiselect("이동평균선", list(charting.MA_COLORS), default=list(charting.MA_COLORS),
-                         format_func=lambda n: f"{n}일")
 
     with st.spinner("차트 불러오는 중…"):
         try:
@@ -134,14 +132,11 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
         st.warning(f"`{sym}` 시세를 받지 못했어요.")
     else:
         drawings = wl.list_drawings(sym)
-        fig = charting.build_figure(df, interval, days, mas, drawings,
-                                    title=f"{current['name']} ({sym})")
-        st.plotly_chart(fig, width="stretch", key="main-chart", config={
-            "scrollZoom": True, "displaylogo": False,
-            "modeBarButtonsToAdd": ["drawline", "drawopenpath", "drawrect", "eraseshape"],
-        })
-        st.caption("툴바의 펜 아이콘으로 자유롭게 그릴 수 있지만, 이 그림은 저장되지 않아요. "
-                   "남겨 둘 추세선·메모·구간 등락률은 아래 ‘차트에 추가’에서 저장하세요.")
+        # Lightweight Charts(TradingView). 이동평균선은 차트 위 단추로 켜고 꺼요 (다시 불러오지 않음)
+        lwchart.render(df, interval=interval, days=days, drawings=drawings, name=current["name"],
+                       symbol=sym, currency=symbols.currency_for(sym))
+        st.caption("좌우로 끌어 옮기고, 휠이나 두 손가락으로 확대해요. 가격 축을 위아래로 끌면 늘어나요. "
+                   "이동평균선 단추를 누르면 켜고 꺼요. 추세선·메모·구간 등락률은 아래 ‘차트에 추가’에서 저장해요.")
 
         in_watch = sym in set(watch["symbol"])
         a1, a2 = st.columns(2)
