@@ -133,11 +133,21 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
     else:
         drawings = wl.list_drawings(sym)
         # Lightweight Charts(TradingView). 이동평균선은 차트 위 단추로 켜고 꺼요 (다시 불러오지 않음)
-        lwchart.render(df, interval=interval, days=days, drawings=drawings, name=current["name"],
-                       symbol=sym, currency=symbols.currency_for(sym))
+        ruler = lwchart.render(df, interval=interval, days=days, drawings=drawings, name=current["name"],
+                               symbol=sym, currency=symbols.currency_for(sym))
+        first, last = df.index[0].date(), df.index[-1].date()
+        # '등락률 재기'로 새로 잰 구간 → 아래 '차트에 추가 > 구간 등락률' 날짜를 맞춰 둬요 (저장만 누르면 돼요)
+        if ruler and ruler.get("id") != st.session_state.get("ruler_seen"):
+            st.session_state.ruler_seen = ruler.get("id")
+            got = lwchart.ruler_dates(ruler, sym, first, last)
+            if got:
+                st.session_state["dw-kind"] = "구간 등락률"
+                st.session_state["ms-d0"], st.session_state["ms-d1"] = got
+                st.session_state["dw-open"] = True
+                st.session_state["ruler_note"] = (sym, got)
         st.caption("좌우로 끌어 옮기고, 휠이나 두 손가락으로 확대해요. 가격 축을 위아래로 끌면 늘어나요. "
-                   "이동평균선 단추를 누르면 켜고 꺼요. ‘등락률 재기’를 켜고 시작점과 끝점을 누르면 그 사이 등락률이 보여요(저장 안 됨). "
-                   "남겨 둘 추세선·메모·구간 등락률은 아래 ‘차트에 추가’에서 저장해요.")
+                   "이동평균선 단추를 누르면 켜고 꺼요. ‘등락률 재기’를 켜고 시작점과 끝점을 누르면 그 사이 등락률이 보이고, "
+                   "그 날짜가 아래 ‘차트에 추가 > 구간 등락률’에 채워져요. 저장을 눌러야 남아요.")
 
         in_watch = sym in set(watch["symbol"])
         a1, a2 = st.columns(2)
@@ -153,19 +163,28 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
                 st.success("추가했어요.")
                 st.rerun()
 
-        with a2.expander("차트에 추가 (저장됨)"):
-            kind = st.radio("종류", ["추세선", "텍스트 메모", "구간 등락률"], horizontal=True)
-            first, last = df.index[0].date(), df.index[-1].date()
+        with a2.expander("차트에 추가 (저장됨)", expanded=st.session_state.get("dw-open", False)):
+            kind = st.radio("종류", ["추세선", "텍스트 메모", "구간 등락률"], horizontal=True, key="dw-kind")
             default0 = max(first, (df.index[-1] - pd.Timedelta(days=min(days or 365, 90))).date())
             if kind == "구간 등락률":
-                d0 = st.date_input("시작일", default0, min_value=first, max_value=last)
-                d1 = st.date_input("끝일", last, min_value=first, max_value=last)
+                # 날짜는 session_state로 관리해요 (차트에서 잰 구간이 여기 채워져요). 이 종목·봉 범위를 벗어나면 기본값으로
+                for k, dflt in (("ms-d0", default0), ("ms-d1", last)):
+                    v = st.session_state.get(k)
+                    if not v or not (first <= v <= last):
+                        st.session_state[k] = dflt
+                note = st.session_state.get("ruler_note")
+                if note and note[0] == sym and note[1] == (st.session_state["ms-d0"], st.session_state["ms-d1"]):
+                    st.caption("차트에서 잰 구간을 가져왔어요. 저장을 누르면 차트에 남아요. "
+                               "여기 등락률은 두 날짜의 종가 기준이라, 자로 누른 가격 기준 값과 다를 수 있어요.")
+                d0 = st.date_input("시작일", min_value=first, max_value=last, key="ms-d0")
+                d1 = st.date_input("끝일", min_value=first, max_value=last, key="ms-d1")
                 pct = charting.measure_pct(df, d0, d1)
                 if pct is not None:
                     st.metric("등락률 (종가 기준)", f"{pct:+.2f}%")
                 if st.button("저장", key="save-measure") and d0 < d1:
                     wl.add_drawing(sym, interval, "measure",
                                    [{"t": d0.isoformat()}, {"t": d1.isoformat()}], None)
+                    st.session_state.pop("ruler_note", None)
                     st.rerun()
             elif kind == "추세선":
                 d0 = st.date_input("시작일", default0, min_value=first, max_value=last, key="tl-d0")

@@ -1,5 +1,6 @@
 """Lightweight Charts 관심종목 차트: 파이썬이 넘기는 데이터 확인 (네트워크 불필요)."""
-import json
+from datetime import date
+from pathlib import Path
 
 import pandas as pd
 
@@ -11,11 +12,6 @@ def _df(freq="B", n=30, start="2026-10-01"):
     close = pd.Series(range(100, 100 + n), index=idx, dtype=float)
     return pd.DataFrame({"Open": close - 1, "High": close + 2, "Low": close - 2, "Close": close,
                          "Volume": 1000}, index=idx)
-
-
-def _data(doc: str) -> dict:
-    line = next(l for l in doc.splitlines() if l.startswith("<script>const D = "))
-    return json.loads(line[len("<script>const D = "):-len(";</script>")].replace("<\\/", "</"))
 
 
 def test_bars_are_utc_seconds_of_exchange_local_time():
@@ -48,11 +44,7 @@ def test_drawings_snap_to_bar_and_measure_percent():
     assert [l["dash"] for l in data["lines"]] == [False, True]
     assert data["decimals"] == 0
     assert [m["time"] for m in data["marks"]] == sorted(m["time"] for m in data["marks"])
-
-    doc = lwchart.html(data)
-    assert "</script><b>" not in doc  # 메모 글자가 스크립트를 끊지 않아요
-    assert _data(doc)["marks"] == data["marks"]
-    assert lwchart.LWC_URL in doc
+    assert memo["text"] == "</script><b>메모"  # 글자는 JSON으로 넘기고 화면엔 글자로만 그려요
 
 
 def test_weekly_drawings_and_theme():
@@ -66,8 +58,22 @@ def test_weekly_drawings_and_theme():
     assert data["theme"]["dark"] is True
 
 
-def test_ruler_tool_is_in_chart():
-    doc = lwchart.html(lwchart.payload(_df(), interval="1d", days=365, drawings=[], name="A", symbol="AAPL",
-                                       currency="USD", dark=False))
+COMPONENT = Path(lwchart.__file__).resolve().parent.parent / "components" / "lwchart" / "index.html"
+
+
+def test_ruler_tool_is_in_chart_and_sends_dates():
+    doc = COMPONENT.read_text()
     assert 'id="ruler"' in doc and "등락률 재기" in doc
     assert "attachPrimitive" in doc  # 잰 구간을 차트 위에 그려요
+    assert "streamlit:setComponentValue" in doc and "t0:" in doc and "t1:" in doc
+    assert f"lightweight-charts@{lwchart.LWC_VERSION}/" in doc
+
+
+def test_ruler_dates():
+    first, last = date(2026, 1, 2), date(2026, 11, 5)
+    v = {"id": 1, "symbol": "AAPL", "t0": "2026-08-03", "t1": "2026-06-01"}
+    assert lwchart.ruler_dates(v, "AAPL", first, last) == (date(2026, 6, 1), date(2026, 8, 3))  # 오른쪽→왼쪽도 순서대로
+    assert lwchart.ruler_dates(v, "MSFT", first, last) is None  # 다른 종목에서 잰 값
+    assert lwchart.ruler_dates({**v, "t1": "2027-01-01"}, "AAPL", first, last) == (date(2026, 8, 3), last)
+    assert lwchart.ruler_dates({**v, "t1": "2026-08-03"}, "AAPL", first, last) is None  # 하루짜리
+    assert lwchart.ruler_dates(None, "AAPL", first, last) is None
