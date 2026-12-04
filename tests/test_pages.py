@@ -32,10 +32,9 @@ def test_search_chart_watchlist_and_drawings():
     at.button[0].click().run()  # 차트 보기
     assert not at.exception
     assert at.session_state.chart_symbol["symbol"] == "005930.KS"
-    # 차트는 Lightweight Charts(iframe)로 그려요
-    frames = at.get("iframe")
-    assert frames and "lightweight-charts@" in frames[0].proto.srcdoc
-    assert "005930.KS" in frames[0].proto.srcdoc
+    # 차트는 Lightweight Charts 컴포넌트로 그려요
+    comps = at.get("component_instance")
+    assert comps and "005930.KS" in comps[0].proto.json_args
 
     # 관심종목 추가
     [b for b in at.button if b.label == "관심종목에 추가"][0].click().run()
@@ -115,3 +114,23 @@ def test_market_card_shows_live_quote_time(monkeypatch):
     kst = now.astimezone(live_quote.KST)
     assert any(c.value.startswith(f"{kst:%m/%d %H:%M} 기준") and "야후" in c.value for c in at.caption)
     assert any("1,500.00" in m.value for m in at.markdown)
+
+
+def test_ruler_fills_measure_dates_then_save():
+    """차트에서 '등락률 재기'로 잰 구간 → '차트에 추가 > 구간 등락률' 날짜가 채워지고 저장만 누르면 된다."""
+    at = run("watchlist")
+    at.text_input[0].set_value("삼성").run()
+    at.button[0].click().run()
+    at.session_state["lwchart"] = {"id": 1, "symbol": "005930.KS", "interval": "1d",
+                                   "t0": "2026-08-03", "t1": "2026-06-01", "pct": -4.2}
+    at.run()
+    assert not at.exception
+    assert [r.value for r in at.radio if r.label == "종류"] == ["구간 등락률"]
+    import datetime as dt
+    assert [d.value for d in at.date_input] == [dt.date(2026, 6, 1), dt.date(2026, 8, 3)]
+    assert any("잰 구간을 가져왔어요" in c.value for c in at.caption)
+    [b for b in at.button if b.key == "save-measure"][0].click().run()
+    assert not at.exception
+    saved = fakes.TABLES["chart_drawings"][-1]
+    assert saved["kind"] == "measure"
+    assert [p["t"] for p in saved["points"]] == ["2026-06-01", "2026-08-03"]
