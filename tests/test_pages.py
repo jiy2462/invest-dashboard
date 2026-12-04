@@ -134,3 +134,24 @@ def test_ruler_fills_measure_dates_then_save():
     saved = fakes.TABLES["chart_drawings"][-1]
     assert saved["kind"] == "measure"
     assert [p["t"] for p in saved["points"]] == ["2026-06-01", "2026-08-03"]
+
+
+def test_trend_tool_fills_trendline_form_then_save():
+    """차트에서 '추세선 긋기'로 두 번 누름 → '차트에 추가 > 추세선' 날짜·가격이 채워지고 저장만 누르면 된다."""
+    import datetime as dt
+    at = run("watchlist")
+    at.text_input[0].set_value("삼성").run()
+    at.button[0].click().run()
+    at.session_state["lwchart"] = {"id": 7, "kind": "trend", "symbol": "005930.KS", "interval": "1d",
+                                   "t0": "2026-08-03", "t1": "2026-06-01", "p0": 61000, "p1": 55500}
+    at.run()
+    assert not at.exception
+    assert [r.value for r in at.radio if r.label == "종류"] == ["추세선"]
+    assert [d.value for d in at.date_input] == [dt.date(2026, 6, 1), dt.date(2026, 8, 3)]
+    assert [n.value for n in at.number_input] == [55500, 61000]
+    assert any("그은 추세선을 가져왔어요" in c.value for c in at.caption)
+    [b for b in at.button if b.key == "save-trend"][0].click().run()
+    assert not at.exception
+    saved = fakes.TABLES["chart_drawings"][-1]
+    assert saved["kind"] == "trendline"
+    assert saved["points"] == [{"t": "2026-06-01", "p": 55500}, {"t": "2026-08-03", "p": 61000}]

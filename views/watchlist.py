@@ -136,18 +136,26 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
         ruler = lwchart.render(df, interval=interval, days=days, drawings=drawings, name=current["name"],
                                symbol=sym, currency=symbols.currency_for(sym))
         first, last = df.index[0].date(), df.index[-1].date()
-        # '등락률 재기'로 새로 잰 구간 → 아래 '차트에 추가 > 구간 등락률' 날짜를 맞춰 둬요 (저장만 누르면 돼요)
+        # 차트에서 두 번 눌러 새로 만든 것 → 아래 '차트에 추가' 칸을 맞춰 둬요 (저장만 누르면 돼요)
+        #   등락률 재기 → 구간 등락률(시작일·끝일) / 추세선 긋기 → 추세선(날짜·가격)
         if ruler and ruler.get("id") != st.session_state.get("ruler_seen"):
             st.session_state.ruler_seen = ruler.get("id")
-            got = lwchart.ruler_dates(ruler, sym, first, last)
-            if got:
+            got = lwchart.tool_result(ruler, sym, first, last)
+            if got and got["kind"] == "trend":
+                st.session_state["dw-kind"] = "추세선"
+                st.session_state["tl-d0"], st.session_state["tl-d1"] = got["d0"], got["d1"]
+                st.session_state["tl-p0"] = got["p0"] or charting.close_at(df, got["d0"]) or 0.0
+                st.session_state["tl-p1"] = got["p1"] or charting.close_at(df, got["d1"]) or 0.0
+                st.session_state["tl-for"] = (sym, interval)
+            elif got:
                 st.session_state["dw-kind"] = "구간 등락률"
-                st.session_state["ms-d0"], st.session_state["ms-d1"] = got
+                st.session_state["ms-d0"], st.session_state["ms-d1"] = got["d0"], got["d1"]
+            if got:
                 st.session_state["dw-open"] = True
-                st.session_state["ruler_note"] = (sym, got)
+                st.session_state["ruler_note"] = (sym, got["kind"], got["d0"], got["d1"])
         st.caption("좌우로 끌어 옮기고, 휠이나 두 손가락으로 확대해요. 가격 축을 위아래로 끌면 늘어나요. "
-                   "이동평균선 단추를 누르면 켜고 꺼요. ‘등락률 재기’를 켜고 시작점과 끝점을 누르면 그 사이 등락률이 보이고, "
-                   "그 날짜가 아래 ‘차트에 추가 > 구간 등락률’에 채워져요. 저장을 눌러야 남아요.")
+                   "이동평균선 단추를 누르면 켜고 꺼요. ‘등락률 재기’나 ‘추세선 긋기’를 켜고 시작점과 끝점을 누르면, "
+                   "그 날짜·가격이 아래 ‘차트에 추가’에 채워져요. 저장을 눌러야 남아요.")
 
         in_watch = sym in set(watch["symbol"])
         a1, a2 = st.columns(2)
@@ -173,7 +181,7 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
                     if not v or not (first <= v <= last):
                         st.session_state[k] = dflt
                 note = st.session_state.get("ruler_note")
-                if note and note[0] == sym and note[1] == (st.session_state["ms-d0"], st.session_state["ms-d1"]):
+                if note == (sym, "measure", st.session_state["ms-d0"], st.session_state["ms-d1"]):
                     st.caption("차트에서 잰 구간을 가져왔어요. 저장을 누르면 차트에 남아요. "
                                "여기 등락률은 두 날짜의 종가 기준이라, 자로 누른 가격 기준 값과 다를 수 있어요.")
                 d0 = st.date_input("시작일", min_value=first, max_value=last, key="ms-d0")
@@ -187,14 +195,27 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
                     st.session_state.pop("ruler_note", None)
                     st.rerun()
             elif kind == "추세선":
-                d0 = st.date_input("시작일", default0, min_value=first, max_value=last, key="tl-d0")
-                p0 = st.number_input("시작 가격", value=charting.close_at(df, d0) or 0.0, key="tl-p0")
-                d1 = st.date_input("끝일", last, min_value=first, max_value=last, key="tl-d1")
-                p1 = st.number_input("끝 가격", value=charting.close_at(df, d1) or 0.0, key="tl-p1")
+                # 날짜·가격은 session_state로 관리해요 (차트에서 그은 추세선이 여기 채워져요).
+                # 다른 종목·봉으로 바뀌었거나 범위를 벗어나면 기본값(종가)으로
+                ss = st.session_state
+                if ss.get("tl-for") != (sym, interval) or not all(
+                        isinstance(ss.get(k), type(first)) and first <= ss[k] <= last for k in ("tl-d0", "tl-d1")):
+                    ss["tl-d0"], ss["tl-d1"] = default0, last
+                    ss["tl-p0"] = float(charting.close_at(df, default0) or 0.0)
+                    ss["tl-p1"] = float(charting.close_at(df, last) or 0.0)
+                    ss["tl-for"] = (sym, interval)
+                note = ss.get("ruler_note")
+                if note == (sym, "trend", ss["tl-d0"], ss["tl-d1"]):
+                    st.caption("차트에서 그은 추세선을 가져왔어요. 저장을 누르면 차트에 남아요.")
+                d0 = st.date_input("시작일", min_value=first, max_value=last, key="tl-d0")
+                p0 = st.number_input("시작 가격", key="tl-p0")
+                d1 = st.date_input("끝일", min_value=first, max_value=last, key="tl-d1")
+                p1 = st.number_input("끝 가격", key="tl-p1")
                 label = st.text_input("이름(선택)", key="tl-label")
-                if st.button("저장", key="save-trend"):
+                if st.button("저장", key="save-trend") and d0 < d1:
                     wl.add_drawing(sym, interval, "trendline",
                                    [{"t": d0.isoformat(), "p": p0}, {"t": d1.isoformat(), "p": p1}], label)
+                    ss.pop("ruler_note", None)
                     st.rerun()
             else:
                 d0 = st.date_input("날짜", last, min_value=first, max_value=last, key="tx-d0")
