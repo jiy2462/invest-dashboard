@@ -2,7 +2,7 @@
 
 파이썬은 시세(OHLCV)와 저장된 그림을 숫자로 정리해 넘기고, 이동평균선·RSI 계산과 그리기는
 브라우저 안의 Lightweight Charts가 한다. 차트는 components/lwchart/index.html (Streamlit 컴포넌트)이고,
-'등락률 재기'로 잰 구간의 날짜를 파이썬으로 돌려준다.
+'등락률 재기'·'추세선 긋기'로 누른 두 점(날짜·가격)을 파이썬으로 돌려준다.
 """
 from __future__ import annotations
 
@@ -86,9 +86,9 @@ def drawing_items(df: pd.DataFrame, times: list[int], drawings: list[dict]) -> t
             if a is None or b is None or a == b or pa is None or pb is None:
                 continue
             (a, pa), (b, pb) = sorted([(a, pa), (b, pb)])
-            lines.append({"pts": [[a, pa], [b, pb]], "color": ui.ORANGE, "dash": False})
+            lines.append({"pts": [[a, pa], [b, pb]], "color": ui.PURPLE, "dash": False})
             if text:
-                marks.append({"time": b, "price": pb, "text": text, "color": ui.ORANGE, "shape": "circle"})
+                marks.append({"time": b, "price": pb, "text": text, "color": ui.PURPLE, "shape": "circle"})
         elif kind == "text" and pts:
             a, p = _bar_at(times, pts[0]["t"]), _num(pts[0].get("p"))
             if a is not None and p is not None:
@@ -122,23 +122,33 @@ def payload(df: pd.DataFrame, *, interval: str, days: int | None, drawings: list
     }
 
 
-def ruler_dates(value: dict | None, symbol: str, first: date, last: date) -> tuple[date, date] | None:
-    """차트에서 잰 구간(자) → '구간 등락률' 시작일·끝일. 다른 종목 값이거나 하루짜리면 None."""
+def tool_result(value: dict | None, symbol: str, first: date, last: date) -> dict | None:
+    """차트에서 두 번 눌러 만든 것('등락률 재기'·'추세선 긋기') → '차트에 추가' 칸에 채울 값.
+
+    {kind: "measure"|"trend", d0, d1, p0, p1} (날짜 순서대로, 이 차트 기간 안으로). 다른 종목 값이거나 하루짜리면 None.
+    """
     if not value or value.get("symbol") != symbol:
         return None
     try:
-        d0, d1 = sorted(date.fromisoformat(str(value[k])[:10]) for k in ("t0", "t1"))
+        pts = sorted((date.fromisoformat(str(value[f"t{i}"])[:10]), value.get(f"p{i}")) for i in (0, 1))
     except (KeyError, TypeError, ValueError):
         return None
-    d0, d1 = max(first, min(d0, last)), max(first, min(d1, last))
-    return (d0, d1) if d0 < d1 else None
+    (d0, p0), (d1, p1) = [(max(first, min(d, last)), p) for d, p in pts]
+    if d0 >= d1:
+        return None
+    num = lambda p: float(p) if isinstance(p, (int, float)) and p > 0 else None  # noqa: E731
+    return {"kind": "trend" if value.get("kind") == "trend" else "measure",
+            "d0": d0, "d1": d1, "p0": num(p0), "p1": num(p1)}
 
 
 _COMPONENT = components.declare_component("lwchart", path=str(Path(__file__).resolve().parent.parent / "components" / "lwchart"))
 
 
 def render(df: pd.DataFrame, *, key: str = "lwchart", **kw) -> dict | None:
-    """차트를 그리고, '등락률 재기'로 마지막에 잰 구간을 돌려준다 ({id, symbol, interval, t0, t1, pct} 또는 None)."""
+    """차트를 그리고, 두 번 눌러 마지막에 만든 것을 돌려준다.
+
+    {id, kind: measure|trend, symbol, interval, t0, t1, p0, p1, pct} 또는 None.
+    """
     data = payload(df, dark=ui.is_dark(), **kw)
     return _COMPONENT(data=json.dumps(data, ensure_ascii=False, separators=(",", ":")), height=HEIGHT,
                       key=key, default=None)

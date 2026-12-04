@@ -69,11 +69,22 @@ def test_ruler_tool_is_in_chart_and_sends_dates():
     assert f"lightweight-charts@{lwchart.LWC_VERSION}/" in doc
 
 
-def test_ruler_dates():
+def test_tool_result():
     first, last = date(2026, 1, 2), date(2026, 11, 5)
-    v = {"id": 1, "symbol": "AAPL", "t0": "2026-08-03", "t1": "2026-06-01"}
-    assert lwchart.ruler_dates(v, "AAPL", first, last) == (date(2026, 6, 1), date(2026, 8, 3))  # 오른쪽→왼쪽도 순서대로
-    assert lwchart.ruler_dates(v, "MSFT", first, last) is None  # 다른 종목에서 잰 값
-    assert lwchart.ruler_dates({**v, "t1": "2027-01-01"}, "AAPL", first, last) == (date(2026, 8, 3), last)
-    assert lwchart.ruler_dates({**v, "t1": "2026-08-03"}, "AAPL", first, last) is None  # 하루짜리
-    assert lwchart.ruler_dates(None, "AAPL", first, last) is None
+    v = {"id": 1, "symbol": "AAPL", "t0": "2026-08-03", "t1": "2026-06-01", "p0": 210.5, "p1": 190.25}
+    # 오른쪽→왼쪽으로 눌러도 날짜 순서대로 (가격도 같이 바뀜). kind가 없으면 등락률 재기
+    assert lwchart.tool_result(v, "AAPL", first, last) == {
+        "kind": "measure", "d0": date(2026, 6, 1), "d1": date(2026, 8, 3), "p0": 190.25, "p1": 210.5}
+    t = lwchart.tool_result({**v, "kind": "trend"}, "AAPL", first, last)
+    assert t["kind"] == "trend" and (t["p0"], t["p1"]) == (190.25, 210.5)
+    assert lwchart.tool_result(v, "MSFT", first, last) is None  # 다른 종목에서 만든 값
+    assert lwchart.tool_result({**v, "t1": "2027-01-01"}, "AAPL", first, last)["d1"] == last
+    assert lwchart.tool_result({**v, "t1": "2026-08-03"}, "AAPL", first, last) is None  # 하루짜리
+    assert lwchart.tool_result({**v, "p0": None}, "AAPL", first, last)["p1"] is None
+    assert lwchart.tool_result(None, "AAPL", first, last) is None
+
+
+def test_trend_tool_in_chart():
+    doc = COMPONENT.read_text()
+    assert 'id="trend"' in doc and "추세선 긋기" in doc
+    assert "kind: R.mode === 'trend' ? 'trend' : 'measure'" in doc
