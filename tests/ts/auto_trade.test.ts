@@ -112,6 +112,7 @@ test("한국투자증권: 시세 → 지정가 주문(KRX) → 체결 조회 →
     return [404, {}];
   });
   const kis = new Kis("kis_pension", "AK", "AS", "12345678-22", store, f);
+  kis.gapMs = 0;
   const q = await kis.quote("069500");
   assert.deepEqual(q, { ref: 41_100, current: 41_000, expected: 41_100, upper: 53_300, lower: 28_700 });
   const price = limitPrice({ side: "buy", ref: q.ref, bufferPct: 1, upper: q.upper, lower: q.lower, tick: kis.tick });
@@ -131,7 +132,23 @@ test("한국투자증권: 오류 메시지를 그대로 보여 준다", async ()
     ? { access_token: "T", expires_in: 86400 }
     : { rt_cd: "1", msg_cd: "APBK0919", msg1: "장운영시간이 아닙니다." });
   const kis = new Kis("kis_isa", "AK", "AS", "1234567801", memStore(), f);
+  kis.gapMs = 0;
   await assert.rejects(kis.order("069500", "buy", 1, 40_000), /장운영시간이 아닙니다\. \(APBK0919\)/);
+});
+
+test("한국투자증권: 초당 호출 초과(EGW00201)면 잠시 뒤 다시 시도한다", async () => {
+  let n = 0;
+  const { f } = fakeFetch((url) => {
+    if (url.pathname === "/oauth2/tokenP") return { access_token: "T", expires_in: 86400 };
+    n += 1;
+    return n < 3 ? { rt_cd: "1", msg_cd: "EGW00201", msg1: "초당 거래건수를 초과하였습니다." }
+                 : { rt_cd: "0", output: { stck_prpr: "100", stck_mxpr: "130", stck_llam: "70" } };
+  });
+  const kis = new Kis("kis_isa", "AK", "AS", "1234567801", memStore(), f);
+  kis.gapMs = 1;
+  const q = await kis.quote("069500");
+  assert.equal(q.current, 100);
+  assert.ok(n >= 3);
 });
 
 test("NH 금현물: 토큰 재사용, 계좌 찾기, 주문·체결·취소", async () => {

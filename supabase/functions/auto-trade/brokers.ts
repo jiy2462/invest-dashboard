@@ -36,6 +36,9 @@ export class BrokerError extends Error {}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MARGIN_MS = 10 * 60_000; // 만료 10분 전이면 새로 받는다
+// 한투는 초당 호출 수를 제한한다(신규 신청 뒤 며칠은 초당 3건). 호출 사이를 띄우고, 초과(EGW00201)면 잠시 뒤 다시 한다.
+export const KIS_GAP_MS = 350;
+const KIS_RATE_RETRIES = 3;
 
 async function cachedToken(store: TokenStore, name: string, issue: () => Promise<{ token: string; expiresIn: number }>) {
   const saved = await store.get(name);
@@ -58,6 +61,8 @@ export class Kis implements Broker {
   private fetcher: typeof fetch;
   private cano: string;
   private prdt: string;
+  private last = 0;
+  gapMs = KIS_GAP_MS;
 
   constructor(key: string, appkey: string, appsecret: string, account: string, store: TokenStore,
               fetcher: typeof fetch = fetch) {
@@ -71,6 +76,7 @@ export class Kis implements Broker {
 
   private token(): Promise<string> {
     return cachedToken(this.store, this.key, async () => {
+      await this.pace();
       const res = await this.fetcher(`${KIS_URL}/oauth2/tokenP`, {
         method: "POST",
         headers: { "content-type": "application/json; charset=utf-8" },
@@ -84,8 +90,16 @@ export class Kis implements Broker {
     });
   }
 
-  private async call(method: "GET" | "POST", path: string, trId: string, params: Record<string, string>, retry = true): Promise<any> {
+  private async pace() {
+    const wait = this.last + this.gapMs - Date.now();
+    if (wait > 0) await sleep(wait);
+    this.last = Date.now();
+  }
+
+  private async call(method: "GET" | "POST", path: string, trId: string, params: Record<string, string>, retry = true,
+                     rateTries = 0): Promise<any> {
     const tok = await this.token();
+    await this.pace();
     const headers: Record<string, string> = {
       "content-type": "application/json; charset=utf-8",
       authorization: `Bearer ${tok}`,
@@ -101,7 +115,11 @@ export class Kis implements Broker {
     // 토큰이 만료·무효면 한 번만 새로 받아 다시 시도
     if (retry && (res.status === 401 || /EGW00121|EGW00123/.test(String(j.msg_cd)))) {
       await this.store.drop(this.key);
-      return this.call(method, path, trId, params, false);
+      return this.call(method, path, trId, params, false, rateTries);
+    }
+    if (/EGW00201/.test(String(j.msg_cd)) && rateTries < KIS_RATE_RETRIES) {
+      await sleep(this.gapMs * 3 * (rateTries + 1));
+      return this.call(method, path, trId, params, retry, rateTries + 1);
     }
     if (j.rt_cd !== "0") throw new BrokerError(`${j.msg1 ?? "응답 오류"}${j.msg_cd ? ` (${j.msg_cd})` : ""}`.trim());
     return j;
@@ -110,7 +128,6 @@ export class Kis implements Broker {
   async quote(symbol: string): Promise<Quote> {
     const p = { FID_COND_MRKT_DIV_CODE: "J", FID_INPUT_ISCD: symbol };
     const price = (await this.call("GET", "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", p)).output ?? {};
-    await sleep(60);
     let expected = 0;
     try {
       const ex = await this.call("GET", "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn", "FHKST01010200", p);
