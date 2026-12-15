@@ -30,7 +30,7 @@ def reset_db() -> None:
     for t in ("assets", "watchlist", "chart_drawings", "accounts", "transactions", "target_allocation",
               "cash_balances", "portfolio_snapshots", "app_settings", "fx_exchanges", "backtest_presets", "backtest_runs",
               "quotes", "daily_quotes", "youtube_channels", "videos", "daily_videos", "trade_inbox",
-              "card_expenses"):
+              "card_expenses", "auto_orders"):
         TABLES[t] = []
 
 
@@ -184,6 +184,7 @@ def fake_fear_greed() -> pd.Series:
 def install() -> None:
     """앱 모듈의 네트워크 함수를 가짜로 바꾼다."""
     import lib.auth as auth
+    import lib.auto_trade as auto_trade
     import lib.backtest as backtest
     import lib.btc_trading as btc_trading
     import lib.charting as charting
@@ -207,7 +208,7 @@ def install() -> None:
     insight.yt_get = fake_yt_get
     indicators.get_client = watchlist.get_client = portfolio.get_client = backtest.get_client = \
         trade_inbox.get_client = spending.get_client = pledge.get_client = btc_trading.get_client = \
-        lambda: FakeClient()
+        auto_trade.get_client = lambda: FakeClient()
     btc_trading.fetch_hourly = fake_hourly
     btc_trading.fetch_live = lambda symbol: None
     backtest.fetch_history = fake_history
