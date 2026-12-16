@@ -41,7 +41,9 @@ def test_drawings_snap_to_bar_and_measure_percent():
     assert memo["time"] == fri and memo["price"] == 105
     pct = next(m for m in data["marks"] if m["text"].endswith("%"))
     assert pct["text"] == "+6.00%" and pct["color"] == ui.UP  # 100 → 106
-    assert [l["dash"] for l in data["lines"]] == [False, True]
+    assert [l["dash"] for l in data["lines"]] == [True]  # 구간 등락률 점선 (추세선은 trends로 따로)
+    assert data["trends"] == [{"a": [fri, 99.0], "b": [int(pd.Timestamp("2026-10-20", tz="UTC").timestamp()), 110.0],
+                               "text": "지지선", "color": ui.PURPLE}]
     assert data["decimals"] == 0
     assert [m["time"] for m in data["marks"]] == sorted(m["time"] for m in data["marks"])
     assert memo["text"] == "</script><b>메모"  # 글자는 JSON으로 넘기고 화면엔 글자로만 그려요
@@ -52,7 +54,8 @@ def test_weekly_drawings_and_theme():
     drawings = [{"kind": "trendline", "points": [{"t": "2026-10-07", "p": 1}, {"t": "2026-10-09", "p": 2}], "text": ""}]
     data = lwchart.payload(df, interval="1wk", days=None, drawings=drawings, name="A", symbol="AAPL",
                            currency="USD", dark=True)
-    assert data["lines"] == []  # 같은 주 안의 두 점은 선을 만들 수 없어요
+    # 추세선은 주봉이어도 봉에 맞추지 않고 저장된 날짜 그대로 넘겨요 (같은 주 안의 두 점도 그대로)
+    assert [t["a"][0] for t in data["trends"]] == [int(pd.Timestamp("2026-10-07", tz="UTC").timestamp())]
     assert data["decimals"] == 2
     assert dict(data["mas"])[120] == ui._TOKENS["ink"][1]
     assert data["theme"]["dark"] is True
@@ -74,7 +77,8 @@ def test_tool_result():
     v = {"id": 1, "symbol": "AAPL", "t0": "2026-08-03", "t1": "2026-06-01", "p0": 210.5, "p1": 190.25}
     # 오른쪽→왼쪽으로 눌러도 날짜 순서대로 (가격도 같이 바뀜). kind가 없으면 등락률 재기
     assert lwchart.tool_result(v, "AAPL", first, last) == {
-        "kind": "measure", "d0": date(2026, 6, 1), "d1": date(2026, 8, 3), "p0": 190.25, "p1": 210.5}
+        "kind": "measure", "d0": date(2026, 6, 1), "d1": date(2026, 8, 3), "p0": 190.25, "p1": 210.5,
+        "t0": "2026-06-01", "t1": "2026-08-03"}
     t = lwchart.tool_result({**v, "kind": "trend"}, "AAPL", first, last)
     assert t["kind"] == "trend" and (t["p0"], t["p1"]) == (190.25, 210.5)
     assert lwchart.tool_result(v, "MSFT", first, last) is None  # 다른 종목에서 만든 값
@@ -87,4 +91,37 @@ def test_tool_result():
 def test_trend_tool_in_chart():
     doc = COMPONENT.read_text()
     assert 'id="trend"' in doc and "추세선 긋기" in doc
-    assert "kind: R.mode === 'trend' ? 'trend' : 'measure'" in doc
+    assert "kind: trend ? 'trend' : 'measure'" in doc
+    assert "logicalToTime" in doc and "timeToLogical" in doc  # 미래 칸·봉 사이 시각까지 그대로
+
+
+def test_trend_tool_keeps_future_and_intraday_time():
+    """추세선은 시세 없는 미래 날짜도, 30분봉 시:분도 그대로 (구간 등락률만 차트 기간 안으로)."""
+    first, last = date(2026, 1, 2), date(2026, 11, 5)
+    v = {"id": 1, "kind": "trend", "symbol": "AAPL", "t0": "2026-10-01", "t1": "2027-03-15", "p0": 100, "p1": 130}
+    t = lwchart.tool_result(v, "AAPL", first, last)
+    assert (t["d1"], t["t1"]) == (date(2027, 3, 15), "2027-03-15")
+    assert lwchart.tool_result({**v, "kind": "measure"}, "AAPL", first, last)["d1"] == last
+    i = lwchart.tool_result({**v, "t0": "2026-11-05T09:30", "t1": "2026-11-05T14:00"}, "AAPL", first, last)
+    assert (i["t0"], i["t1"]) == ("2026-11-05T09:30", "2026-11-05T14:00")
+    assert lwchart.tool_result({**v, "t1": "2026-10-01"}, "AAPL", first, last) is None  # 같은 시각
+
+
+def test_future_slots():
+    d = _df()  # 2026-10-01부터 평일 30개 → 마지막 2026-11-11(수)
+    f = lwchart.future_slots(d, "1d")
+    days = [pd.Timestamp(x, unit="s") for x in f]
+    assert days[0] == pd.Timestamp("2026-11-12") and all(x.dayofweek < 5 for x in days)
+    assert days[-1] >= pd.Timestamp("2027-11-10")  # 1년
+    # 저장된 추세선이 더 먼 미래까지 가면 그만큼 늘려요
+    far = [{"kind": "trendline", "points": [{"t": "2026-10-02", "p": 1}, {"t": "2029-01-02", "p": 2}]}]
+    assert pd.Timestamp(lwchart.future_slots(d, "1d", far)[-1], unit="s") >= pd.Timestamp("2029-01-02")
+    wd = _df("W-MON", 10)
+    w = [pd.Timestamp(x, unit="s") for x in lwchart.future_slots(wd, "1wk")]
+    assert w[0] - wd.index[-1] == pd.Timedelta(weeks=1) and len(w) >= 104
+    m = [pd.Timestamp(x, unit="s") for x in lwchart.future_slots(_df("MS", 12, "2026-01-01"), "1mo")]
+    assert m[:2] == [pd.Timestamp("2027-01-01"), pd.Timestamp("2027-02-01")]
+    i = lwchart.future_slots(_df("30min", 14, "2026-11-05 09:00"), "30m")
+    it = [pd.Timestamp(x, unit="s") for x in i]
+    assert it[0] == pd.Timestamp("2026-11-06 09:00") and it[13] == pd.Timestamp("2026-11-06 15:30")
+    assert lwchart.future_slots(_df().iloc[:0], "1d") == []

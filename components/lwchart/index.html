@@ -83,7 +83,26 @@ const chart = chartRef = L.createChart($('chart'), {
 const UP = T.up, DOWN = T.down;
 const candle = chart.addSeries(L.CandlestickSeries, { upColor: UP, downColor: DOWN, borderUpColor: UP, borderDownColor: DOWN,
   wickUpColor: UP, wickDownColor: DOWN, priceLineVisible: false });
-candle.setData(B.t.map((t, i) => ({ time: t, open: B.o[i], high: B.h[i], low: B.l[i], close: B.c[i] })));
+// 마지막 봉 뒤에 시세 없는 미래 칸(B.f)을 붙여 둬요: 추세선을 미래까지 긋고, 미래 날짜가 시간 축에 보이게
+const F = B.f || [];
+candle.setData(B.t.map((t, i) => ({ time: t, open: B.o[i], high: B.h[i], low: B.l[i], close: B.c[i] }))
+  .concat(F.map(t => ({ time: t }))));
+// 시각 ↔ 칸 번호(logical). 봉 사이 시각은 소수 칸으로, 칸 밖은 끝의 간격으로 이어서 계산해요
+const AT = B.t.concat(F), NA = AT.length;
+const stepAt = end => { const k = Math.min(20, NA - 1); if (k < 1) return 86400;
+  return end ? (AT[NA - 1] - AT[NA - 1 - k]) / k : (AT[k] - AT[0]) / k; };
+function timeToLogical(s) {
+  if (s <= AT[0]) return (s - AT[0]) / stepAt(false);
+  if (s >= AT[NA - 1]) return NA - 1 + (s - AT[NA - 1]) / stepAt(true);
+  let lo = 0, hi = NA - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; AT[m] <= s ? lo = m : hi = m; }
+  return lo + (s - AT[lo]) / (AT[hi] - AT[lo]);
+}
+function logicalToTime(l) {
+  if (l <= 0) return AT[0] + l * stepAt(false);
+  if (l >= NA - 1) return AT[NA - 1] + (l - (NA - 1)) * stepAt(true);
+  const i = Math.floor(l); return AT[i] + (l - i) * (AT[i + 1] - AT[i]);
+}
 
 const maS = {};
 for (const [n, color] of D.mas) {
@@ -127,10 +146,40 @@ const P = chart.panes();
 if (P.length === 3) { P[0].setStretchFactor(0.69); P[1].setStretchFactor(0.14); P[2].setStretchFactor(0.17); }
 else if (P.length === 2) { P[0].setStretchFactor(0.8); P[1].setStretchFactor(0.2); }
 
-// 보여줄 기간
+// 보여줄 기간 (오른쪽에 미래 칸을 조금 남겨 둬요: 추세선을 미래까지 그을 자리)
 const last = B.t[N - 1];
-if (D.days == null) chart.timeScale().fitContent();
-else chart.timeScale().setVisibleRange({ from: Math.max(B.t[0], last - D.days * 86400), to: last });
+{
+  let from = 0;
+  if (D.days != null) { const s0 = last - D.days * 86400; while (from < N - 1 && B.t[from] < s0) from++; }
+  const pad = Math.min(F.length, Math.max(4, Math.round((N - 1 - from) * 0.08)));
+  chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: N - 1 + pad + 0.5 });
+}
+
+// ── 저장된 추세선: 저장된 시각·가격 그대로 (봉 사이·미래 칸도). 봉·기간·확대가 바뀌어도 같은 자리에 그려요 ──
+const TR = (D.trends || []).map(t => ({ ...t, la: timeToLogical(t.a[0]), lb: timeToLogical(t.b[0]) }));
+// logicalToCoordinate는 정수 칸만 정확해서, 소수 칸은 양옆 칸 사이를 비례로 나눠요
+function lx(l) {
+  const ts = chart.timeScale(), i = Math.floor(l), f = l - i;
+  const x0 = ts.logicalToCoordinate(i); if (x0 === null || !f) return x0;
+  const x1 = ts.logicalToCoordinate(i + 1); return x1 === null ? null : x0 + f * (x1 - x0);
+}
+function drawTrends(target) {
+  if (!TR.length) return;
+  target.useMediaCoordinateSpace(({ context: c }) => {
+    c.save(); c.lineWidth = 2; c.lineCap = 'round';
+    c.font = '600 12px -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif';
+    for (const t of TR) {
+      const x1 = lx(t.la), x2 = lx(t.lb);
+      const y1 = candle.priceToCoordinate(t.a[1]), y2 = candle.priceToCoordinate(t.b[1]);
+      if ([x1, x2, y1, y2].some(v => v === null)) continue;
+      c.strokeStyle = c.fillStyle = t.color;
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+      if (t.text) { c.textAlign = x2 >= x1 ? 'right' : 'left'; c.textBaseline = 'bottom'; c.fillText(t.text, x2, y2 - 6); }
+    }
+    c.restore();
+  });
+}
+candle.attachPrimitive({ updateAllViews() {}, paneViews() { return [{ zOrder: () => 'top', renderer: () => ({ draw: drawTrends }) }]; } });
 
 // ── 두 번 눌러 쓰는 도구 ──
 // 등락률 재기(자): 시작점·끝점 사이 등락률·가격 차이·기간 / 추세선 긋기: 두 점을 잇는 보라색 선
@@ -212,12 +261,15 @@ $('chart').addEventListener('pointerup', e => {
   redraw(); hint();
 }, true);
 // 다 그린 두 점을 앱으로 보내요 → 아래 '차트에 추가'의 구간 등락률(날짜) / 추세선(날짜·가격)이 맞춰져요
+// 구간 등락률은 시세 있는 봉의 날짜로, 추세선은 누른 칸의 시각 그대로(미래 칸 포함, 30분봉은 시:분까지) 보내요
 function sendRuler() {
-  const cl = l => Math.max(0, Math.min(N - 1, Math.round(l))), day = l => dp(B.t[cl(l)]).s.replaceAll('.', '-');
+  const trend = R.mode === 'trend';
+  const iso = s => { const p = dp(s); return p.s.replaceAll('.', '-') + (intra ? 'T' + p.hm : ''); };
+  const at = l => trend ? iso(logicalToTime(l)) : dp(B.t[Math.max(0, Math.min(N - 1, Math.round(l)))]).s.replaceAll('.', '-');
   const k = 10 ** D.decimals, rp = p => Math.round(p * k) / k;
   const [a, b] = R.a.l <= R.b.l ? [R.a, R.b] : [R.b, R.a];
-  post('streamlit:setComponentValue', { dataType: 'json', value: { id: Date.now(), kind: R.mode === 'trend' ? 'trend' : 'measure',
-    symbol: D.symbol, interval: D.interval, t0: day(a.l), t1: day(b.l), p0: rp(a.p), p1: rp(b.p), pct: (R.b.p / R.a.p - 1) * 100 } });
+  post('streamlit:setComponentValue', { dataType: 'json', value: { id: Date.now(), kind: trend ? 'trend' : 'measure',
+    symbol: D.symbol, interval: D.interval, t0: at(a.l), t1: at(b.l), p0: rp(a.p), p1: rp(b.p), pct: (R.b.p / R.a.p - 1) * 100 } });
 }
 chart.subscribeCrosshairMove(p => { if (R.mode && R.a && !R.done) { const q = pointAt(p); if (q) { R.b = q; redraw(); hint(); } } });
 
