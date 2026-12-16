@@ -155,3 +155,39 @@ def test_trend_tool_fills_trendline_form_then_save():
     saved = fakes.TABLES["chart_drawings"][-1]
     assert saved["kind"] == "trendline"
     assert saved["points"] == [{"t": "2026-06-01", "p": 55500}, {"t": "2026-08-03", "p": 61000}]
+
+
+def test_trend_into_future_saved_exactly():
+    """시세가 없는 미래까지 그은 추세선도 누른 날짜·가격 그대로 저장돼요."""
+    import datetime as dt
+    at = run("watchlist")
+    at.text_input[0].set_value("삼성").run()
+    at.button[0].click().run()
+    at.session_state["lwchart"] = {"id": 8, "kind": "trend", "symbol": "005930.KS", "interval": "1d",
+                                   "t0": "2026-09-01", "t1": "2027-04-30", "p0": 55000, "p1": 72000}
+    at.run()
+    assert not at.exception
+    assert [d.value for d in at.date_input] == [dt.date(2026, 9, 1), dt.date(2027, 4, 30)]
+    [b for b in at.button if b.key == "save-trend"][0].click().run()
+    assert not at.exception
+    saved = fakes.TABLES["chart_drawings"][-1]
+    assert saved["points"] == [{"t": "2026-09-01", "p": 55000}, {"t": "2027-04-30", "p": 72000}]
+    # 다시 그린 차트 데이터에 그 추세선이 저장된 그대로 들어가고, 미래 칸이 끝점까지 이어져요
+    import json
+    data = json.loads(json.loads(at.get("component_instance")[0].proto.json_args)["data"])
+    end = int(dt.datetime(2027, 4, 30, tzinfo=dt.timezone.utc).timestamp())
+    assert data["trends"][-1]["b"] == [end, 72000]
+    assert data["bars"]["f"][-1] >= end
+
+
+def test_intraday_trend_keeps_time():
+    at = run("watchlist")
+    at.text_input[0].set_value("삼성").run()
+    at.button[0].click().run()
+    [s for s in at.selectbox if s.label == "봉"][0].set_value("30분봉").run()
+    at.session_state["lwchart"] = {"id": 9, "kind": "trend", "symbol": "005930.KS", "interval": "30m",
+                                   "t0": "2026-11-04T09:30", "t1": "2026-11-05T14:00", "p0": 60000, "p1": 61000}
+    at.run()
+    assert not at.exception
+    [b for b in at.button if b.key == "save-trend"][0].click().run()
+    assert [p["t"] for p in fakes.TABLES["chart_drawings"][-1]["points"]] == ["2026-11-04T09:30", "2026-11-05T14:00"]

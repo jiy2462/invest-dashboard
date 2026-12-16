@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pandas as pd
 import streamlit as st
 
@@ -147,6 +149,8 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
                 st.session_state["tl-p0"] = got["p0"] or charting.close_at(df, got["d0"]) or 0.0
                 st.session_state["tl-p1"] = got["p1"] or charting.close_at(df, got["d1"]) or 0.0
                 st.session_state["tl-for"] = (sym, interval)
+                # 누른 시각 그대로(30분봉은 시:분까지) 저장하려고 따로 기억해요. 날짜를 손으로 바꾸면 그 날짜로 저장
+                st.session_state["tl-raw"] = (got["d0"], got["d1"], got["t0"], got["t1"])
             elif got:
                 st.session_state["dw-kind"] = "구간 등락률"
                 st.session_state["ms-d0"], st.session_state["ms-d1"] = got["d0"], got["d1"]
@@ -197,25 +201,30 @@ def chart_section(current: dict, watch: pd.DataFrame) -> None:
             elif kind == "추세선":
                 # 날짜·가격은 session_state로 관리해요 (차트에서 그은 추세선이 여기 채워져요).
                 # 다른 종목·봉으로 바뀌었거나 범위를 벗어나면 기본값(종가)으로
+                # 추세선은 미래를 짐작하려고 긋기도 해서 끝일은 시세가 없는 미래 날짜도 돼요
                 ss = st.session_state
+                t_min, t_max = date(1970, 1, 1), last + timedelta(days=lwchart.FUTURE_MAX_DAYS)
                 if ss.get("tl-for") != (sym, interval) or not all(
-                        isinstance(ss.get(k), type(first)) and first <= ss[k] <= last for k in ("tl-d0", "tl-d1")):
+                        isinstance(ss.get(k), date) and t_min <= ss[k] <= t_max for k in ("tl-d0", "tl-d1")):
                     ss["tl-d0"], ss["tl-d1"] = default0, last
                     ss["tl-p0"] = float(charting.close_at(df, default0) or 0.0)
                     ss["tl-p1"] = float(charting.close_at(df, last) or 0.0)
                     ss["tl-for"] = (sym, interval)
+                    ss.pop("tl-raw", None)
                 note = ss.get("ruler_note")
                 if note == (sym, "trend", ss["tl-d0"], ss["tl-d1"]):
                     st.caption("차트에서 그은 추세선을 가져왔어요. 저장을 누르면 차트에 남아요.")
-                d0 = st.date_input("시작일", min_value=first, max_value=last, key="tl-d0")
+                d0 = st.date_input("시작일", min_value=t_min, max_value=t_max, key="tl-d0")
                 p0 = st.number_input("시작 가격", key="tl-p0")
-                d1 = st.date_input("끝일", min_value=first, max_value=last, key="tl-d1")
+                d1 = st.date_input("끝일", min_value=t_min, max_value=t_max, key="tl-d1")
                 p1 = st.number_input("끝 가격", key="tl-p1")
                 label = st.text_input("이름(선택)", key="tl-label")
-                if st.button("저장", key="save-trend") and d0 < d1:
-                    wl.add_drawing(sym, interval, "trendline",
-                                   [{"t": d0.isoformat(), "p": p0}, {"t": d1.isoformat(), "p": p1}], label)
+                raw = ss.get("tl-raw")
+                t0, t1 = (raw[2], raw[3]) if raw and raw[:2] == (d0, d1) else (d0.isoformat(), d1.isoformat())
+                if st.button("저장", key="save-trend") and t0 < t1:
+                    wl.add_drawing(sym, interval, "trendline", [{"t": t0, "p": p0}, {"t": t1, "p": p1}], label)
                     ss.pop("ruler_note", None)
+                    ss.pop("tl-raw", None)
                     st.rerun()
             else:
                 d0 = st.date_input("날짜", last, min_value=first, max_value=last, key="tx-d0")
