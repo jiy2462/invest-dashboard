@@ -1,0 +1,17 @@
+name: 임시 티커 확인
+on:
+  push:
+    branches: [claude/project-thread-yullrs]
+    paths: [scripts/adhoc_ticker_check.py, lib/backtest.py, .github/workflows/adhoc-ticker-check.yml]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python scripts/adhoc_ticker_check.py
