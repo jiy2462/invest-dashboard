@@ -66,6 +66,29 @@ def test_account_for_source():
     assert ib.account_for("other", acc) is None
 
 
+def test_account_for_remembers_last_account_of_symbol():
+    acc = pd.DataFrame([{"id": 1, "name": "ISA", "broker": "한국투자증권"},
+                        {"id": 2, "name": "메리츠 미국", "broker": "메리츠증권"},
+                        {"id": 6, "name": "연금저축 1(세액공제용)", "broker": "한국투자증권"}])
+    hist = pd.DataFrame([
+        {"id": 10, "trade_date": date(2026, 12, 10), "account_id": 1, "symbol": "379810.KS"},
+        {"id": 12, "trade_date": date(2026, 12, 11), "account_id": 6, "symbol": "379810.KS"},
+        {"id": 11, "trade_date": date(2026, 12, 11), "account_id": 1, "symbol": "379810.KS"},
+        {"id": 13, "trade_date": date(2026, 12, 12), "account_id": 2, "symbol": "379810.KS"},  # 다른 회사 계좌
+        {"id": 14, "trade_date": date(2026, 12, 9), "account_id": 1, "symbol": "360750.KS"},
+    ])
+    # 한국투자증권 알림 → 한투 계좌 중 이 종목을 마지막으로 저장한 계좌 (날짜가 같으면 나중에 넣은 것)
+    assert ib.account_for("kis", acc, hist, "379810.KS") == 6
+    assert ib.account_for("kis", acc, hist, "360750.KS") == 1
+    # 기록 없는 종목, 종목 모름 → 회사의 첫 계좌
+    assert ib.account_for("kis", acc, hist, "069500.KS") == 1
+    assert ib.account_for("kis", acc, hist, None) == 1
+    # 메리츠 알림인데 메리츠 계좌 기록이 있으면 그 계좌, 회사를 모르면 마지막 계좌
+    assert ib.account_for("meritz", acc, hist, "379810.KS") == 2
+    assert ib.account_for("other", acc, hist, "379810.KS") == 2
+    assert ib.account_for("other", acc, hist, "069500.KS") is None
+
+
 def test_inbox_tab_saves_and_ignores():
     seed()
     fakes.TABLES["trade_inbox"] += [
@@ -78,7 +101,7 @@ def test_inbox_tab_saves_and_ignores():
     assert not at.exception
     assert "알림 대기함 2" in [t.label for t in at.tabs]
     assert at.selectbox(key="ib1-symbol").value == "SPYM"
-    assert at.selectbox(key="ib1-account").value == 2
+    assert at.selectbox(key="ib1-account-SPYM").value == 2
     assert at.number_input(key="ib1-qty").value == 4
     assert at.number_input(key="ib1-price").value == 88.25
     assert at.button(key="ib2-save").disabled           # 종목·값을 못 읽은 알림은 바로 못 넣는다
@@ -101,6 +124,22 @@ def test_inbox_tab_saves_and_ignores():
     assert selected_tab(at) == "알림 대기함 1"
     assert next(r for r in fakes.TABLES["trade_inbox"] if r["id"] == 2)["status"] == "pending"
     assert at.selectbox(key="ib2-symbol").value is None  # 못 읽은 종목은 비워 둔다
+
+
+def test_inbox_defaults_to_last_account_of_symbol():
+    seed()
+    fakes.TABLES["accounts"].append({"id": 8, "name": "한투 ISA", "broker": "한국투자증권", "currency": "KRW"})
+    fakes.TABLES["accounts"].append({"id": 9, "name": "연금저축 1", "broker": "한국투자증권", "currency": "KRW"})
+    fakes.TABLES["transactions"].append({"id": 990, "trade_date": "2026-11-01", "account_id": 9, "symbol": "SPYM",
+                                         "side": "buy", "quantity": 1, "price": 80, "currency": "USD", "fee": 0,
+                                         "fx_rate": 1400, "memo": None})
+    fakes.TABLES["trade_inbox"] += [
+        {"id": 7, "received_at": "2026-11-07T01:30:00+00:00", "source": "kis", "title": "한국투자증권",
+         "body": "SPYM 매수 체결 수량 2주 단가 $88.25", "status": "pending", "transaction_id": None, "handled_at": None},
+    ]
+    at = run("portfolio")
+    assert not at.exception
+    assert at.selectbox(key="ib7-account-SPYM").value == 9
 
 
 def test_auto_filtered_label_and_restore():

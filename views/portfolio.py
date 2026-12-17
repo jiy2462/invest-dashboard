@@ -804,8 +804,9 @@ with tab_inbox:
             i_sym, i_ccy, i_new = pick_symbol(p, allow_none=True)
             c1, c2 = st.columns(2)
             i_date = c1.date_input("날짜", guess["trade_date"], key=f"{p}-date")
-            acc_guess = ib.account_for(item["source"], accounts)
-            i_acc = c2.selectbox("계좌", acc_ids, format_func=acc_label, key=f"{p}-account",
+            # 이 종목을 마지막으로 저장한 계좌를 기본값으로 (종목을 바꾸면 그 종목 기준으로 다시 고른다).
+            acc_guess = ib.account_for(item["source"], accounts, tx_all, i_sym)
+            i_acc = c2.selectbox("계좌", acc_ids, format_func=acc_label, key=f"{p}-account-{i_sym}",
                                  index=acc_ids.index(acc_guess) if acc_guess in acc_ids else 0)
             c1, c2, c3, c4 = st.columns(4)
             if i_side == "dividend":
