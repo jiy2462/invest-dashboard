@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -220,6 +221,53 @@ def custom_key(ticker: str) -> str:
         if a.chain[0] == t:
             return k
     return CUSTOM + t
+
+
+@dataclass
+class Resolved:
+    key: str | None              # 백테스트 자산 키 (CATALOG 키 또는 'T:티커'). 못 찾으면 None
+    first: date | None = None    # 직접 입력 티커의 야후 데이터 첫날
+    error: str = ""
+
+
+def _ticker_candidates(text: str) -> list[str]:
+    """입력한 글자 → 야후 티커 후보. 한국 6자리 코드는 .KS(코스피) 다음 .KQ(코스닥)를 해 본다.
+    한글 이름은 KRX 목록에서 찾는다."""
+    q = text.strip()
+    if not q:
+        return []
+    if not q.isascii():
+        from lib import symbols   # 한글 종목명 → KRX 티커
+        return [h["symbol"] for h in symbols.search(q, limit=3)
+                if str(h["symbol"]).endswith((".KS", ".KQ"))][:1]
+    t = q.upper().replace(" ", "")
+    if re.fullmatch(r"\d[0-9A-Z]{5}", t):
+        return [t + ".KS", t + ".KQ"]
+    return [t]
+
+
+def resolve_ticker(text: str) -> Resolved:
+    """직접 입력한 티커를 확인한다. 대표 ETF 티커(SPY 등)면 그 자산군으로, 아니면 야후에서 시세가 있는지 본다."""
+    cands = _ticker_candidates(text)
+    if not cands:
+        return Resolved(None, error=f"‘{text.strip()}’에 맞는 종목을 찾지 못했어요.")
+    for t in cands:
+        key = custom_key(t)
+        if key in CATALOG:
+            return Resolved(key)
+    failed = False
+    for t in cands:
+        try:
+            s = fetch_history((t,)).get(t)
+        except Exception:
+            failed = True
+            continue
+        if s is not None and len(s) >= 2:
+            return Resolved(custom_key(t), s.index[0].date())
+    if failed:
+        return Resolved(None, error="시세 서버(야후)에 연결하지 못했어요. 잠시 뒤 다시 넣어 주세요.")
+    return Resolved(None, error=f"야후 파이낸스에서 ‘{text.strip()}’ 시세를 찾지 못했어요. "
+                                "티커를 확인해 주세요 (예: VT, AAPL, 005930.KS).")
 
 
 # ── 시세 받기 (Streamlit Cloud에서는 yfinance만 됨) ────────────

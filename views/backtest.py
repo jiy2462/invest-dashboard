@@ -13,11 +13,13 @@ from lib import ui
 UP, DOWN = ui.UP, ui.DOWN              # 한국식: 이익 빨강, 손실 파랑
 LINES = [ui.BLUE, ui.ORANGE, ui.GREEN]
 BENCH = ui.GRAY
-DIRECT = "직접 입력 (티커)"
+DIRECT = "직접 입력 (티커)"   # 예전 표의 '직접 입력' 행 (세션에 남아 있을 수 있어 읽기만 한다)
 MY = "내 목표 비중 (포트폴리오 화면)"
 SAVED = "저장: "
 LABEL_TO_KEY = {a.label: k for k, a in bt.CATALOG.items()}
-ASSET_OPTIONS = [a.label for a in bt.CATALOG.values()] + [DIRECT]
+ASSET_LABELS = [a.label for a in bt.CATALOG.values()]
+COLS = ["자산", "비중(%)", "삭제"]
+EDIT_ORDER = ["삭제", "자산", "비중(%)"]   # 휴대폰에서 오른쪽 칸이 잘려 안 보이므로 삭제 칸을 맨 앞에 둔다
 MAX_SLOTS = 3
 
 st.title("백테스트")
@@ -50,38 +52,79 @@ def weights_of(choice: str) -> dict[str, float]:
 
 
 def rows_of(weights: dict[str, float]) -> pd.DataFrame:
-    rows = [{"자산": bt.CATALOG[k].label if k in bt.CATALOG else DIRECT,
-             "티커": "" if k in bt.CATALOG else bt.label_of(k), "비중(%)": float(v)}
-            for k, v in weights.items()]
-    return pd.DataFrame(rows, columns=["자산", "티커", "비중(%)"])
+    """조합 표: 자산 칸에는 자산군 이름, 직접 넣은 종목은 티커(VT 등)를 그대로 쓴다."""
+    rows = [{"자산": bt.label_of(k), "비중(%)": float(v), "삭제": False} for k, v in weights.items()]
+    return pd.DataFrame(rows, columns=COLS)
 
 
-def weights_from_rows(df: pd.DataFrame) -> tuple[dict[str, float], list[str]]:
+def key_of(label) -> str | None:
+    if not isinstance(label, str) or not label.strip() or label == DIRECT:
+        return None
+    return LABEL_TO_KEY.get(label) or bt.custom_key(label)
+
+
+def upgrade_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """예전 모양(자산/티커/비중, '직접 입력' 행) 표를 지금 모양으로 바꾼다."""
+    if list(df.columns) == COLS:
+        return df
+    df = df.copy()
+    if "티커" in df.columns:
+        tick = df["티커"].fillna("").astype(str).str.strip().str.upper()
+        direct = df["자산"].eq(DIRECT) | (df["자산"].isna() & tick.ne(""))
+        df.loc[direct, "자산"] = tick[direct]
+    df["삭제"] = False
+    return df.reindex(columns=COLS)
+
+
+def weights_from_rows(df: pd.DataFrame) -> dict[str, float]:
     out: dict[str, float] = {}
-    errs: list[str] = []
     for _, r in df.iterrows():
-        label, tick = r.get("자산"), str(r.get("티커") or "").strip()
         w = r.get("비중(%)")
-        if w is None or pd.isna(w) or float(w) <= 0:
-            continue
-        if label == DIRECT or (not isinstance(label, str) and tick):
-            if not tick:
-                errs.append("‘직접 입력’ 행에 티커를 적어 주세요.")
-                continue
-            key = bt.custom_key(tick)
-        elif label in LABEL_TO_KEY:
-            key = LABEL_TO_KEY[label]
-        else:
+        key = key_of(r.get("자산"))
+        if key is None or w is None or pd.isna(w) or float(w) <= 0:
             continue
         out[key] = out.get(key, 0) + float(w)
-    return out, errs
+    return out
+
+
+def set_rows(i: int, df: pd.DataFrame) -> None:
+    """표 내용을 바꾸고 표·추가 칸을 새로 그린다 (편집 중이던 값은 df에 이미 들어 있어야 한다)."""
+    st.session_state[f"bt_rows{i}"] = df.reset_index(drop=True).reindex(columns=COLS)
+    st.session_state[f"bt_ver{i}"] = st.session_state.get(f"bt_ver{i}", 0) + 1
+
+
+def add_asset(i: int, add_key: str) -> None:
+    """'자산 추가' 칸: 목록에서 고른 자산군이나 직접 입력한 티커(VT, 005930, 삼성전자 …)를 표에 넣는다."""
+    text = (st.session_state.get(add_key) or "").strip()
+    if not text:
+        return
+    if text in LABEL_TO_KEY:
+        label = text
+    else:
+        res = bt.resolve_ticker(text)
+        if res.key is None:
+            st.session_state[f"bt_add_err{i}"] = res.error
+            st.session_state[add_key] = None
+            return
+        label = bt.label_of(res.key)
+        if res.first:
+            st.session_state.setdefault("bt_tick_first", {})[label] = res.first
+    cur = upgrade_rows(st.session_state.get(f"_bt_cur{i}", st.session_state[f"bt_rows{i}"]))
+    cur = cur.assign(삭제=False)
+    if label in set(cur["자산"]):
+        st.session_state[f"bt_add_err{i}"] = f"‘{label}’은(는) 이미 표에 있어요. 비중을 고쳐 주세요."
+        st.session_state[add_key] = None
+        return
+    used = pd.to_numeric(cur["비중(%)"], errors="coerce").fillna(0).sum()
+    left = 100.0 - used   # 남은 비중을 채워 주고, 이미 100%면 10%로 넣는다(합계는 계산할 때 100%로 맞춤)
+    new = pd.DataFrame([{"자산": label, "비중(%)": float(left if left > 0 else 10.0), "삭제": False}], columns=COLS)
+    set_rows(i, pd.concat([cur, new], ignore_index=True) if len(cur) else new)
 
 
 def load_slot(i: int) -> None:
     choice = st.session_state[f"bt_pick{i}"]
-    st.session_state[f"bt_rows{i}"] = rows_of(weights_of(choice))
+    set_rows(i, rows_of(weights_of(choice)))
     st.session_state[f"bt_name{i}"] = choice.removeprefix(SAVED)
-    st.session_state[f"bt_ver{i}"] = st.session_state.get(f"bt_ver{i}", 0) + 1
     p = saved_by_name.get(choice[len(SAVED):]) if choice.startswith(SAVED) else None
     if p:  # 저장할 때의 설정도 불러온다
         if p.get("start_date"):
@@ -152,9 +195,8 @@ def open_saved(run_id: int) -> None:
     if ports:
         st.session_state["bt_n"] = len(ports)
     for i, p in enumerate(ports):
-        st.session_state[f"bt_rows{i}"] = rows_of(p["weights"])
+        set_rows(i, rows_of(p["weights"]))
         st.session_state[f"bt_name{i}"] = p["name"]
-        st.session_state[f"bt_ver{i}"] = st.session_state.get(f"bt_ver{i}", 0) + 1
 
 
 def settings_text(cfg: dict) -> str:
@@ -231,7 +273,6 @@ if start >= end:
 
 # ── 조합 ───────────────────────────────────────────────────
 portfolios: list[bt.Portfolio] = []
-problems: list[str] = []
 cols = st.columns(n_slots)
 for i in range(n_slots):
     with cols[i], ui.card(f"bt-slot{i}"):
@@ -239,17 +280,42 @@ for i in range(n_slots):
         name = st.text_input("조합 이름", key=f"bt_name{i}")
         st.session_state[f"_bt_pick{i}"] = st.session_state[f"bt_pick{i}"]
         st.session_state[f"_bt_name{i}"] = name
+        ver = st.session_state[f"bt_ver{i}"]
+        rows = upgrade_rows(st.session_state[f"bt_rows{i}"])
+        customs = [x for x in rows["자산"].dropna() if x not in LABEL_TO_KEY]
         edited = st.data_editor(
-            st.session_state[f"bt_rows{i}"], key=f"bt_edit{i}_{st.session_state[f'bt_ver{i}']}",
-            num_rows="dynamic", hide_index=True, width="stretch", column_order=["자산", "비중(%)", "티커"],
+            rows, key=f"bt_edit{i}_{ver}",
+            num_rows="fixed", hide_index=True, width="stretch", column_order=EDIT_ORDER,
             column_config={
-                "자산": st.column_config.SelectboxColumn("자산", options=ASSET_OPTIONS, required=True, width="medium"),
-                "티커": st.column_config.TextColumn("티커", width="small", help="‘직접 입력’일 때 야후 티커 (예: AAPL, 005930.KS)"),
-                "비중(%)": st.column_config.NumberColumn("비중(%)", width="small", min_value=0.0, max_value=100.0, step=1.0,
+                "자산": st.column_config.SelectboxColumn("자산", options=ASSET_LABELS + customs, required=True,
+                                                       width=170),
+                "비중(%)": st.column_config.NumberColumn("비중(%)", width=70, min_value=0.0, max_value=100.0, step=1.0,
                                                        format="%.1f"),
+                "삭제": st.column_config.CheckboxColumn("삭제", width=48, help="체크하면 이 줄을 표에서 빼요."),
             })
-        weights, errs = weights_from_rows(edited)
-        problems += [f"{name}: {e}" for e in errs]
+        st.session_state[f"_bt_cur{i}"] = edited
+        if edited["삭제"].fillna(False).astype(bool).any():
+            set_rows(i, edited[~edited["삭제"].fillna(False).astype(bool)].assign(삭제=False))
+            st.rerun()
+        present = set(edited["자산"].dropna())
+        add_key = f"bt_add{i}_{ver}"
+        st.selectbox(
+            "자산 추가", [x for x in ASSET_LABELS if x not in present], index=None, key=add_key,
+            placeholder="자산군을 고르거나 티커 입력 (예: VT, 005930)", accept_new_options=True,
+            on_change=add_asset, args=(i, add_key), label_visibility="collapsed",
+            help="목록에 없는 종목은 야후 파이낸스 티커를 그대로 적고 엔터를 누르세요. "
+                 "미국은 VT·AAPL처럼, 한국은 005930(삼성전자)처럼 6자리 코드나 종목명으로 넣어도 돼요.")
+        if st.session_state.get(f"bt_add_err{i}"):
+            st.warning(st.session_state.pop(f"bt_add_err{i}"))
+        weights = weights_from_rows(edited)
+        firsts = st.session_state.get("bt_tick_first", {})
+        notes_c = [f"{c} {firsts[c]:%Y-%m-%d}부터" for c in present if c not in LABEL_TO_KEY and c in firsts]
+        if notes_c:
+            st.caption("직접 넣은 종목 데이터: " + ", ".join(notes_c) + ". 가장 늦게 시작한 자산에 맞춰 모든 조합의 시작일이 늦춰져요.")
+        zero = [x for x, w in zip(edited["자산"], edited["비중(%)"])
+                if isinstance(x, str) and (w is None or pd.isna(w) or float(w) <= 0)]
+        if zero:
+            st.caption(f"비중이 0%인 {', '.join(zero)}은(는) 계산에서 빠져요.")
         total = sum(weights.values())
         if total and abs(total - 100) > 0.01:
             st.caption(f"비중 합계 {total:g}% → 100%로 맞춰 계산해요.")
@@ -323,9 +389,6 @@ with ui.card("bt-costs"):
                 over.pop(r["key"], None)
         st.caption(" · ".join(f"{bt.label_of(k)} {v['trade']:g}%" + (f", 보수 {v['er']:g}%" if v["er"] is not None else "")
                               for k, v in costs.items()))
-
-for p in problems:
-    st.warning(p)
 
 if st.button("백테스트 실행", type="primary", disabled=not portfolios):
     runs = list(portfolios)

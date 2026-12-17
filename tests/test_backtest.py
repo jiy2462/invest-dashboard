@@ -308,3 +308,43 @@ def test_backtest_page_adds_btc_trend_version():
     assert names[:2] == ["비트 5", "비트 5" + bt.TREND_SUFFIX]
     assert r.settings["btc_trend"] is True
     assert sum(n.endswith(bt.TREND_SUFFIX) for n in names) == 1  # 비트코인 없는 조합은 그대로
+
+
+# ── 조합 표: 직접 입력 티커·삭제 ─────────────────────────────
+
+def type_into(box, text):
+    """목록에 없는 글자를 '자산 추가' 칸에 쳐 넣은 것처럼 (AppTest는 목록 밖 값을 못 고르므로 목록에 끼워 넣는다)."""
+    box.options.append(text)
+    return box.set_value(text)
+
+
+def test_resolve_ticker_direct_input():
+    vt = bt.resolve_ticker(" vt ")
+    assert vt.key == "T:VT" and vt.first == date(2008, 6, 26)
+    assert bt.resolve_ticker("spy").key == "US_STOCK"          # 대표 ETF 티커는 그 자산군으로
+    assert bt.resolve_ticker("005930").key == "T:005930.KS"     # 한국 6자리 코드 → .KS
+    bad = bt.resolve_ticker("NOPE123")
+    assert bad.key is None and "찾지 못했어요" in bad.error
+
+
+def test_backtest_page_adds_typed_ticker_and_runs():
+    at = run("backtest")
+    type_into(at.selectbox(key="bt_add0_1"), "VT").run()
+    assert not at.exception
+    rows = at.session_state.bt_rows0
+    assert rows.iloc[-1]["자산"] == "VT" and list(rows.columns) == ["자산", "비중(%)", "삭제"]
+    assert any("VT 2008-06-26부터" in c.value for c in at.caption)
+    [b for b in at.button if b.label == "백테스트 실행"][0].click().run()
+    assert not at.exception
+    r = at.session_state.bt_run
+    assert "T:VT" in r.results[0].weights
+    assert "VT" in set(r.sources["티커"])
+
+
+def test_backtest_page_rejects_unknown_ticker():
+    at = run("backtest")
+    before = len(at.session_state.bt_rows0)
+    type_into(at.selectbox(key="bt_add0_1"), "NOPE123").run()
+    assert not at.exception
+    assert len(at.session_state.bt_rows0) == before
+    assert any("NOPE123" in w.value for w in at.warning)
