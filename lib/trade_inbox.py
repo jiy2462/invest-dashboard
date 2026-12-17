@@ -167,12 +167,29 @@ def parse(title: str | None, body: str, source: str, assets: pd.DataFrame, recei
             "trade_date": _date(text, today), "source": source}
 
 
-def account_for(source: str, accounts: pd.DataFrame):
-    """알림 보낸 회사와 증권사 이름이 같은 첫 계좌."""
+def broker_accounts(source: str, accounts: pd.DataFrame) -> list:
+    """알림 보낸 회사의 계좌들 (증권사 이름이 같은 계좌, 없으면 계좌 이름에 회사 이름이 든 계좌)."""
     broker = SOURCES.get(source)
     if not broker or accounts.empty or source == "other":
-        return None
+        return []
     hit = accounts[accounts["broker"].fillna("").map(_norm) == _norm(broker)]
     if hit.empty:
         hit = accounts[accounts["name"].fillna("").map(_norm).str.contains(_norm(broker)[:2], regex=False)]
-    return None if hit.empty else hit["id"].iloc[0]
+    return list(hit["id"])
+
+
+def account_for(source: str, accounts: pd.DataFrame, history: pd.DataFrame | None = None,
+                symbol: str | None = None):
+    """대기함 알림의 기본 계좌.
+
+    1) 이 종목을 마지막으로 저장한 계좌 (알림 보낸 회사의 계좌 중에서. 회사를 모르면 어느 계좌든)
+    2) 그런 기록이 없으면 알림 보낸 회사의 첫 계좌
+    """
+    ids = broker_accounts(source, accounts)
+    if symbol and history is not None and not history.empty:
+        past = history[(history["symbol"] == symbol) & history["account_id"].notna()]
+        if ids:
+            past = past[past["account_id"].isin(ids)]
+        if not past.empty:
+            return int(past.sort_values(["trade_date", "id"], kind="stable")["account_id"].iloc[-1])
+    return ids[0] if ids else None
