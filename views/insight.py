@@ -112,7 +112,11 @@ def video_sections(vids: list[dict], d, prefix: str, empty_pick: str) -> None:
                 video_list(rest)
 
 
-tab_today, tab_hist, tab_ch, tab_q = st.tabs(["오늘", "지난 기록", "채널 관리", "명언 목록"])
+QUOTES_TAB = "명언 목록"
+# 명언을 추가한 뒤 다시 그릴 때는 명언 목록 탭을 골라 둔 채로 그린다.
+tab_today, tab_hist, tab_ch, tab_q = st.tabs(
+    ["오늘", "지난 기록", "채널 관리", QUOTES_TAB],
+    default=QUOTES_TAB if st.session_state.pop("insight-stay-quotes", False) else None)
 
 with tab_today:
     errs = st.session_state.get("insight_errors") or []
@@ -227,6 +231,8 @@ with tab_ch:
                 st.rerun()
 
 with tab_q:
+    if st.session_state.get("quote_msg"):
+        st.success(st.session_state.pop("quote_msg"))
     rows = ins.list_quotes()
     st.caption(f"명언 {len(rows)}개 중 {sum(1 for r in rows if r.get('is_active', True))}개를 사용 중이에요. "
                "‘사용’을 끄면 더 이상 뽑히지 않아요. 문구도 바로 고칠 수 있어요.")
@@ -266,7 +272,13 @@ with tab_q:
             s = st.text_input("출처 (선택)")
             t = st.selectbox("주제", THEMES)
             ph = st.text_area("투자 철학 풀이 (선택)")
-            if st.form_submit_button("추가") and g.strip() and k.strip():
-                ins.add_quote({"guru": g.strip(), "quote_ko": k.strip(), "quote_original": o.strip(),
-                               "source": s.strip(), "theme": t, "philosophy": ph.strip()})
-                st.success("추가했어요.")
+            if st.form_submit_button("추가"):
+                if not (g.strip() and k.strip()):
+                    st.warning("구루와 명언(한글)은 꼭 적어 주세요.")
+                else:
+                    ins.add_quote({"guru": g.strip(), "quote_ko": k.strip(), "quote_original": o.strip(),
+                                   "source": s.strip(), "theme": t, "philosophy": ph.strip()})
+                    # 목록은 이 폼보다 위에 이미 그려졌으므로, 다시 그려야 새 명언이 보인다.
+                    st.session_state["quote_msg"] = f"‘{g.strip()}’ 명언을 추가했어요. 목록 맨 아래에 있어요."
+                    st.session_state["insight-stay-quotes"] = True
+                    st.rerun()

@@ -437,3 +437,21 @@ def test_insight_page_brave_toggle():
     t.set_value(False).run()
     assert not at.exception
     assert ins.open_in() == "default"
+
+
+def test_insight_page_added_quote_shows_in_list():
+    at = run("insight")
+    assert not at.exception
+    n = len(fakes.TABLES["quotes"])
+    [t for t in at.text_input if t.label == "구루"][0].set_value("테스트 구루")
+    [t for t in at.text_area if t.label == "명언 (한글)"][0].set_value("새로 넣은 명언")
+    [b for b in at.button if b.label == "추가" and "add-quote" in str(b.form_id)][0].click().run()
+    assert not at.exception
+    assert len(fakes.TABLES["quotes"]) == n + 1
+    assert "새로 넣은 명언" in list(at.dataframe[0].value["quote_ko"])   # 목록에 바로 보인다
+    assert any("테스트 구루" in s.value for s in at.success)
+
+    # 빈 칸이면 저장하지 않고 알려 준다
+    [b for b in at.button if b.label == "추가" and "add-quote" in str(b.form_id)][0].click().run()
+    assert len(fakes.TABLES["quotes"]) == n + 1
+    assert any("꼭 적어" in w.value for w in at.warning)
