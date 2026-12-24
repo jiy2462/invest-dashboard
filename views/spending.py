@@ -72,108 +72,6 @@ with ui.card("sp-summary"):
             f"{c} {fx.loc[(fx['currency'] == c) & (fx['kind'] == 'pay'), 'amount'].sum():,.2f}"
             for c in sorted(fx["currency"].unique())))
 
-
-# ── 신한 Hi-Point 포인트 추정 ────────────────────────────────
-def _save_points(key: str, names: list[str], cards: list[str]) -> None:
-    """가맹점별 구분과 적립 설정을 저장한다."""
-    ss, cfg = st.session_state, cp.load()
-    label_cat = {v: k for k, v in cp.CATS.items()}
-    marks = dict(cfg["merchants"])
-    for pos, change in ((ss.get(key) or {}).get("edited_rows") or {}).items():
-        cat = label_cat.get(change.get("구분"))
-        if cat:
-            marks[cp.norm(names[int(pos)])] = cat
-    picked = ss["sp-pt-cards"] if cards else []
-    cfg.update(merchants=marks, base=ss["sp-pt-base"], special=ss["sp-pt-special"], fuel_price=ss["sp-pt-fuel"],
-               skip_cards=[c for c in cards if c not in picked])
-    cp.save(cfg)
-    ss["sp-pt-ver"] = ss.get("sp-pt-ver", 0) + 1
-    st.toast("포인트 설정을 저장했어요.")
-
-
-def _daily_chart(daily: pd.Series, pt_month: str) -> go.Figure:
-    first = date(int(pt_month[:4]), int(pt_month[5:]), 1)
-    last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-    days = pd.date_range(first, min(last, now.date())).date
-    line = daily.reindex(days).ffill().fillna(0)
-    fig = go.Figure(go.Scatter(x=list(days), y=line, mode="lines", line=dict(color=ui.BLUE, width=2),
-                               hovertemplate="%{x|%m/%d} %{y:,.0f}P<extra></extra>"))
-    fig.add_hline(y=cp.CAP, line=dict(color=ui.GRAY, width=1, dash="dot"),
-                  annotation=dict(text="월 한도", font=dict(color=ui.GRAY, size=11)))
-    fig.update_layout(height=220, margin=dict(l=0, r=0, t=16, b=0), showlegend=False, dragmode=False,
-                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
-    fig.update_xaxes(range=[first, last], tickformat="%m/%d", showgrid=False, fixedrange=True)
-    fig.update_yaxes(range=[0, cp.CAP * 1.12], tickformat=",", gridcolor=ui.tok("hairline"), fixedrange=True)
-    return fig
-
-
-pcfg = cp.load()
-pt_month = this_month if month == "전체" else month
-pt = cp.estimate(df, pt_month, pcfg)
-by = pt["by"]
-with ui.card("sp-points"):
-    st.markdown(f"**신한 Hi-Point 예상 포인트 · {int(pt_month[5:])}월**")
-    with st.container(key="sp-points-stats"):
-        p1, p2, p3, p4 = st.columns(4)
-        left_pt = cp.CAP - pt["total"]
-        p1.markdown(ui.stat("예상 적립", f"{pt['total']:,}P", f"한도까지 {left_pt:,}P" if left_pt else "월 한도를 채웠어요",
-                            color=ui.BLUE if left_pt else ui.GREEN), unsafe_allow_html=True)
-        p2.markdown(ui.stat(f"기본 {pcfg['base']:g}%", f"{by['base']['points']:,}P", f"{by['base']['amount']:,.0f}원",
-                            color=ui.GRAY), unsafe_allow_html=True)
-        p3.markdown(ui.stat(f"특별 {pcfg['special']:g}%", f"{by['special']['points']:,}P",
-                            f"{by['special']['amount']:,.0f}원", color=ui.GRAY), unsafe_allow_html=True)
-        p4.markdown(ui.stat("주유 60원/L", f"{by['fuel']['points']:,}P", f"{pt['fuel_used']}/{cp.FUEL_TIMES}회 사용",
-                            color=ui.GRAY), unsafe_allow_html=True)
-    st.progress(pt["total"] / cp.CAP)
-    notes = ["결제 알림으로 계산한 추정치라 신한카드 앱 숫자와 다를 수 있어요."]
-    if pt["raw"] > cp.CAP:
-        notes.append(f"한도가 없었다면 {pt['raw']:,}P예요.")
-    since = cp.rows_for(df, pcfg)["when"].min() if not df.empty else None
-    if since is not None and not pd.isna(since) and since.strftime("%Y-%m") == pt_month and since.day > 1:
-        notes.append(f"결제 기록이 {since.month}월 {since.day}일부터 있어 그 전 결제는 빠져 있어요.")
-    elif 0 < pt["prev_spend"] < cp.FULL_RATE_SPEND:
-        notes.append(f"지난달 기록된 이용액이 {pt['prev_spend']:,.0f}원이에요. 150만원을 못 채우면 적립률이 "
-                     "2%·5%보다 낮아져요.")
-    st.caption(" ".join(notes))
-
-    with st.expander("날짜별 추이 · 적립 구분 고치기"):
-        if pt["rows"].empty:
-            st.caption("이 달에는 신한카드 결제가 없어요.")
-        else:
-            st.plotly_chart(_daily_chart(pt["daily"], pt_month), width="stretch", config={"displayModeBar": False},
-                            key="sp-pt-chart")
-        shops = pt["rows"].assign(merchant=pt["rows"]["merchant"].fillna("")).groupby(["merchant", "cat"], as_index=False) \
-            .agg(amount=("amount", "sum"), points=("points", "sum")) if not pt["rows"].empty else pd.DataFrame()
-        names: list[str] = []
-        pt_key = f"sp-pt-editor-{st.session_state.get('sp-pt-ver', 0)}-{pt_month}"
-        cards = sorted({n for n in df.loc[df["card"] == cp.CARD, "body"].map(cp.card_no) if n}) if not df.empty else []
-        with st.form("sp-points-form", border=False, enter_to_submit=False):
-            if not shops.empty:
-                order = {"special": 0, "fuel": 1, "none": 2, "base": 3}
-                shops = shops.assign(o=shops["cat"].map(order)).sort_values(["o", "points"], ascending=[True, False])
-                names = list(shops["merchant"])
-                pt_key += f"-{hash(tuple(names))}"
-                st.data_editor(
-                    pd.DataFrame({"거래처": names, "구분": shops["cat"].map(cp.CATS).values,
-                                  "금액": shops["amount"].values, "포인트": shops["points"].values}),
-                    hide_index=True, width="stretch", key=pt_key, disabled=["거래처", "금액", "포인트"],
-                    column_config={
-                        "구분": st.column_config.SelectboxColumn("구분", options=list(cp.CATS.values()), required=True,
-                                                               width="small", help="고친 구분은 같은 거래처의 다음 결제에도 적용돼요."),
-                        "금액": st.column_config.NumberColumn("금액", format="localized", width="small"),
-                        "포인트": st.column_config.NumberColumn("포인트", format="localized", width="small"),
-                    })
-            f1, f2, f3 = st.columns(3)
-            f1.number_input("기본 적립률 (%)", 0.0, 10.0, float(pcfg["base"]), 0.1, key="sp-pt-base")
-            f2.number_input("특별 적립률 (%)", 0.0, 10.0, float(pcfg["special"]), 0.1, key="sp-pt-special")
-            f3.number_input("기준 휘발유가 (원/L)", 500, 5000, int(pcfg["fuel_price"]), 10, key="sp-pt-fuel",
-                            help="알림에는 리터 수가 없어서 주유 금액 × 60 ÷ 이 가격으로 계산해요.")
-            if cards:
-                st.multiselect("포인트를 계산할 신한카드 번호", cards, [c for c in cards if c not in pcfg["skip_cards"]],
-                               key="sp-pt-cards", help="Hi-Point가 아닌 신한카드는 빼 주세요.")
-            st.form_submit_button("포인트 설정 저장", type="primary", width="stretch", on_click=_save_points,
-                                  args=(pt_key, names, cards))
-
 if not view.empty and status != "전체":
     view = view[view["checked"] == (status == "확인 완료")]
 
@@ -295,3 +193,104 @@ if not df.empty:
                 for i in other["id"]:
                     sp.delete(int(i))
                 st.rerun()
+
+# ── 신한 Hi-Point 포인트 추정 ────────────────────────────────
+def _save_points(key: str, names: list[str], cards: list[str]) -> None:
+    """가맹점별 구분과 적립 설정을 저장한다."""
+    ss, cfg = st.session_state, cp.load()
+    label_cat = {v: k for k, v in cp.CATS.items()}
+    marks = dict(cfg["merchants"])
+    for pos, change in ((ss.get(key) or {}).get("edited_rows") or {}).items():
+        cat = label_cat.get(change.get("구분"))
+        if cat:
+            marks[cp.norm(names[int(pos)])] = cat
+    picked = ss["sp-pt-cards"] if cards else []
+    cfg.update(merchants=marks, base=ss["sp-pt-base"], special=ss["sp-pt-special"], fuel_price=ss["sp-pt-fuel"],
+               skip_cards=[c for c in cards if c not in picked])
+    cp.save(cfg)
+    ss["sp-pt-ver"] = ss.get("sp-pt-ver", 0) + 1
+    st.toast("포인트 설정을 저장했어요.")
+
+
+def _daily_chart(daily: pd.Series, pt_month: str) -> go.Figure:
+    first = date(int(pt_month[:4]), int(pt_month[5:]), 1)
+    last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    days = pd.date_range(first, min(last, now.date())).date
+    line = daily.reindex(days).ffill().fillna(0)
+    fig = go.Figure(go.Scatter(x=list(days), y=line, mode="lines", line=dict(color=ui.BLUE, width=2),
+                               hovertemplate="%{x|%m/%d} %{y:,.0f}P<extra></extra>"))
+    fig.add_hline(y=cp.CAP, line=dict(color=ui.GRAY, width=1, dash="dot"),
+                  annotation=dict(text="월 한도", font=dict(color=ui.GRAY, size=11)))
+    fig.update_layout(height=220, margin=dict(l=0, r=0, t=16, b=0), showlegend=False, dragmode=False,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(range=[first, last], tickformat="%m/%d", showgrid=False, fixedrange=True)
+    fig.update_yaxes(range=[0, cp.CAP * 1.12], tickformat=",", gridcolor=ui.tok("hairline"), fixedrange=True)
+    return fig
+
+
+pcfg = cp.load()
+pt_month = this_month if month == "전체" else month
+pt = cp.estimate(df, pt_month, pcfg)
+by = pt["by"]
+with ui.card("sp-points"):
+    st.markdown(f"**신한 Hi-Point 예상 포인트 · {int(pt_month[5:])}월**")
+    with st.container(key="sp-points-stats"):
+        p1, p2, p3, p4 = st.columns(4)
+        left_pt = cp.CAP - pt["total"]
+        p1.markdown(ui.stat("예상 적립", f"{pt['total']:,}P", f"한도까지 {left_pt:,}P" if left_pt else "월 한도를 채웠어요",
+                            color=ui.BLUE if left_pt else ui.GREEN), unsafe_allow_html=True)
+        p2.markdown(ui.stat(f"기본 {pcfg['base']:g}%", f"{by['base']['points']:,}P", f"{by['base']['amount']:,.0f}원",
+                            color=ui.GRAY), unsafe_allow_html=True)
+        p3.markdown(ui.stat(f"특별 {pcfg['special']:g}%", f"{by['special']['points']:,}P",
+                            f"{by['special']['amount']:,.0f}원", color=ui.GRAY), unsafe_allow_html=True)
+        p4.markdown(ui.stat("주유 60원/L", f"{by['fuel']['points']:,}P", f"{pt['fuel_used']}/{cp.FUEL_TIMES}회 사용",
+                            color=ui.GRAY), unsafe_allow_html=True)
+    st.progress(pt["total"] / cp.CAP)
+    notes = ["결제 알림으로 계산한 추정치라 신한카드 앱 숫자와 다를 수 있어요."]
+    if pt["raw"] > cp.CAP:
+        notes.append(f"한도가 없었다면 {pt['raw']:,}P예요.")
+    since = cp.rows_for(df, pcfg)["when"].min() if not df.empty else None
+    if since is not None and not pd.isna(since) and since.strftime("%Y-%m") == pt_month and since.day > 1:
+        notes.append(f"결제 기록이 {since.month}월 {since.day}일부터 있어 그 전 결제는 빠져 있어요.")
+    elif 0 < pt["prev_spend"] < cp.FULL_RATE_SPEND:
+        notes.append(f"지난달 기록된 이용액이 {pt['prev_spend']:,.0f}원이에요. 150만원을 못 채우면 적립률이 "
+                     "2%·5%보다 낮아져요.")
+    st.caption(" ".join(notes))
+
+    with st.expander("날짜별 추이 · 적립 구분 고치기"):
+        if pt["rows"].empty:
+            st.caption("이 달에는 신한카드 결제가 없어요.")
+        else:
+            st.plotly_chart(_daily_chart(pt["daily"], pt_month), width="stretch", config={"displayModeBar": False},
+                            key="sp-pt-chart")
+        shops = pt["rows"].assign(merchant=pt["rows"]["merchant"].fillna("")).groupby(["merchant", "cat"], as_index=False) \
+            .agg(amount=("amount", "sum"), points=("points", "sum")) if not pt["rows"].empty else pd.DataFrame()
+        names: list[str] = []
+        pt_key = f"sp-pt-editor-{st.session_state.get('sp-pt-ver', 0)}-{pt_month}"
+        cards = sorted({n for n in df.loc[df["card"] == cp.CARD, "body"].map(cp.card_no) if n}) if not df.empty else []
+        with st.form("sp-points-form", border=False, enter_to_submit=False):
+            if not shops.empty:
+                order = {"special": 0, "fuel": 1, "none": 2, "base": 3}
+                shops = shops.assign(o=shops["cat"].map(order)).sort_values(["o", "points"], ascending=[True, False])
+                names = list(shops["merchant"])
+                pt_key += f"-{hash(tuple(names))}"
+                st.data_editor(
+                    pd.DataFrame({"거래처": names, "구분": shops["cat"].map(cp.CATS).values,
+                                  "금액": shops["amount"].values, "포인트": shops["points"].values}),
+                    hide_index=True, width="stretch", key=pt_key, disabled=["거래처", "금액", "포인트"],
+                    column_config={
+                        "구분": st.column_config.SelectboxColumn("구분", options=list(cp.CATS.values()), required=True,
+                                                               width="small", help="고친 구분은 같은 거래처의 다음 결제에도 적용돼요."),
+                        "금액": st.column_config.NumberColumn("금액", format="localized", width="small"),
+                        "포인트": st.column_config.NumberColumn("포인트", format="localized", width="small"),
+                    })
+            f1, f2, f3 = st.columns(3)
+            f1.number_input("기본 적립률 (%)", 0.0, 10.0, float(pcfg["base"]), 0.1, key="sp-pt-base")
+            f2.number_input("특별 적립률 (%)", 0.0, 10.0, float(pcfg["special"]), 0.1, key="sp-pt-special")
+            f3.number_input("기준 휘발유가 (원/L)", 500, 5000, int(pcfg["fuel_price"]), 10, key="sp-pt-fuel",
+                            help="알림에는 리터 수가 없어서 주유 금액 × 60 ÷ 이 가격으로 계산해요.")
+            if cards:
+                st.multiselect("포인트를 계산할 신한카드 번호", cards, [c for c in cards if c not in pcfg["skip_cards"]],
+                               key="sp-pt-cards", help="Hi-Point가 아닌 신한카드는 빼 주세요.")
+            st.form_submit_button("포인트 설정 저장", type="primary", width="stretch", on_click=_save_points,
+                                  args=(pt_key, names, cards))
