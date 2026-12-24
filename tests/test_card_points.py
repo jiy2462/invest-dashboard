@@ -29,6 +29,7 @@ def _est(df, **cfg):
 @pytest.mark.parametrize("merchant, cat", [
     ("홈플러스 강남점", "special"), ("(주)이마트 성수점", "special"), ("롯데쇼핑주식회사 본", "special"),
     ("한무쇼핑(주)무역센터", "special"), ("씨제이온스타일", "special"), ("롯데마트 서울역점", "special"),
+    ("트레이더스 홀세일클", "special"), ("URS 해외사용신판", "special"), ("AMAZON URS 해외사용신판", "special"),
     # 마트 안의 다른 가게·편의점·슈퍼·아울렛은 특별 적립이 아니다
     ("롯데리아 홈플러스강", "base"), ("(주)액세서리 홈플러스 강", "base"), ("이마트24 강남점", "base"),
     ("홈플러스익스프레스 역삼", "base"), ("이마트에브리데이", "base"), ("현대아울렛 스페이스", "base"),
@@ -61,11 +62,18 @@ def test_fuel_amount_limit():
 
 
 def test_cap_overrides_and_cards():
-    df = _df((1, "쿠팡", 3_000_000), (2, "동네가게", 100_000, "059"))
+    df = _df((1, "쿠팡", 3_000_000), (2, "동네가게", 100_000, "3123"))
     e = _est(df)
     assert (e["raw"], e["total"], e["daily"].iloc[-1]) == (62_000, cp.CAP, cp.CAP)
     assert _est(df, merchants={"동네가게": "special"})["raw"] == 65_000
     assert _est(df, skip_cards=["9380"])["raw"] == 2_000
+    assert cp.DEFAULTS["skip_cards"] == ["059"]
+
+
+def test_rejected_payment_is_not_counted():
+    df = _df((1, "쿠팡", 10_000), (2, "놀이공원", 30_000))
+    df.loc[1, "body"] = "[신한카드승인 거절] 홍*동(3123)\n- 거절금액: 30,000원(일시불)"
+    assert _est(df)["raw"] == 200
 
 
 def test_empty():

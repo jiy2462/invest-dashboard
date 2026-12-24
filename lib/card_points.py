@@ -1,7 +1,8 @@
 """카드 포인트 추정: 지출관리에 쌓인 신한카드 결제 내역에 Hi-Point 적립 규칙을 적용한다.
 
 규칙(사용자 설명 2026-12-24 + 신한카드 Hi-Point 상품 안내):
-- 기본 2%, 특별 적립처 5%(CJ온스타일·롯데마트·롯데백화점·이마트·현대백화점·홈플러스). 둘은 겹치지 않는다.
+- 기본 2%, 특별 적립처 5%(CJ온스타일·롯데마트·롯데백화점·이마트·트레이더스·현대백화점·홈플러스와
+  'URS 해외사용신판'이 붙은 해외 결제). 둘은 겹치지 않는다.
   슈퍼(이마트에브리데이·홈플러스익스프레스·롯데슈퍼)·온라인몰·문화센터는 기본 적립이다.
 - 주유는 월 2회(합쳐서 20만원)까지 리터당 60원. 알림에 리터 수가 없어 카드사 식대로 `금액 × 60 ÷ 기준 휘발유가`.
   넘는 주유는 기본 적립이다.
@@ -27,15 +28,18 @@ FUEL_TIMES = 2              # 월 리터당 적립 횟수
 FUEL_MAX = 200_000          # 월 리터당 적립 주유 금액
 FULL_RATE_SPEND = 1_500_000     # 지난달 이만큼 써야 2%·5%
 CATS = {"base": "기본", "special": "특별", "fuel": "주유", "none": "적립 제외"}
+# skip_cards: Hi-Point가 아닌 카드 번호(사용자 확인 2026-12-24)
 # fuel_price: 전국 평균 휘발유가(오피넷 2026년 12월 셋째 주 1,833.5원)
-DEFAULTS = {"base": 2.0, "special": 5.0, "fuel_price": 1830, "skip_cards": [], "merchants": {}}
+DEFAULTS = {"base": 2.0, "special": 5.0, "fuel_price": 1830, "skip_cards": ["059"], "merchants": {}}
 
 # 가맹점 이름의 '맨 앞'만 본다: '롯데리아 홈플러스강남'처럼 마트 안에 든 다른 가게는 특별 적립이 아니다.
-_SPECIAL = re.compile(r"(롯데쇼핑|롯데백화점|롯데마트|현대백화점|한무쇼핑|이마트|홈플러스"
+_SPECIAL = re.compile(r"(롯데쇼핑|롯데백화점|롯데마트|현대백화점|한무쇼핑|이마트|트레이더스|홈플러스"
                       r"|(CJ|씨제이)(온스타일|오쇼핑|ENM|이엔엠|몰|MALL))")
+_OVERSEAS = re.compile(r"URS해외|해외사용신판")      # 이름 어디에 붙어 있어도 특별 적립
 _NOT_SPECIAL = re.compile(r"이마트24|에브리데이|익스프레스|슈퍼|문화센터|온라인|(이마트|롯데마트|홈플러스)몰")
 _FUEL = re.compile(r"주유소|S-?OIL|에쓰오일|오일뱅크")
 _NONE = re.compile(r"지방세|수도요금|상수도|이택스|위택스|^서울시(?!설)")
+_REJECTED = re.compile(r"승인\s*거절|거절\s*사유")     # 결제되지 않은 알림
 _CARD_NO = re.compile(r"신한\s*카드\s*\(\s*(\d{3,4})\s*\)")
 
 
@@ -62,6 +66,8 @@ def classify(merchant, overrides: dict | None = None) -> str:
         return "none"
     if _FUEL.search(n):
         return "fuel"
+    if _OVERSEAS.search(n):
+        return "special"
     if _SPECIAL.match(n) and not _NOT_SPECIAL.search(n):
         return "special"
     return "base"
@@ -84,6 +90,7 @@ def rows_for(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
         return df.assign(no=[])
     d = df[(df["card"] == CARD) & df["kind"].notna() & df["amount"].notna() & df["when"].notna()
            & (df["currency"].fillna("KRW") == "KRW")].copy()
+    d = d[~d["body"].map(lambda b: bool(_REJECTED.search(unicodedata.normalize("NFC", b or ""))))]
     d["no"] = d["body"].map(card_no)
     return d[~d["no"].isin(cfg["skip_cards"])]
 
