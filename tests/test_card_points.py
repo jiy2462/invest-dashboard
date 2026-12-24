@@ -35,6 +35,7 @@ def _est(df, **cfg):
     ("홈플러스익스프레스 역삼", "base"), ("이마트에브리데이", "base"), ("현대아울렛 스페이스", "base"),
     ("(주)호텔롯데 롯데월", "base"), ("쿠팡", "base"), (None, "base"),
     ("행복주유소", "fuel"), ("서울시 카카오페이2", "none"), ("서울시설공단", "base"),
+    ("기준, 10월 후불교통비(버스/지하철등) 입니다.", "none"),
 ])
 def test_classify(merchant, cat):
     assert cp.classify(merchant) == cat
