@@ -187,6 +187,7 @@ def install() -> None:
     import lib.auto_trade as auto_trade
     import lib.backtest as backtest
     import lib.btc_trading as btc_trading
+    import lib.card_points as card_points
     import lib.charting as charting
     import lib.fear_greed as fear_greed
     import lib.indicators as indicators
@@ -208,7 +209,7 @@ def install() -> None:
     insight.yt_get = fake_yt_get
     indicators.get_client = watchlist.get_client = portfolio.get_client = backtest.get_client = \
         trade_inbox.get_client = spending.get_client = pledge.get_client = btc_trading.get_client = \
-        auto_trade.get_client = lambda: FakeClient()
+        auto_trade.get_client = card_points.get_client = lambda: FakeClient()
     btc_trading.fetch_hourly = fake_hourly
     btc_trading.fetch_live = lambda symbol: None
     backtest.fetch_history = fake_history
