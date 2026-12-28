@@ -61,6 +61,15 @@ with ui.card("at-status"):
     if mode == "꺼짐":
         st.caption("지금은 꺼져 있어서 예약 시각이 돼도 주문하지 않아요(‘건너뜀’으로 남아요). 아래 ‘설정’에서 켤 수 있어요.")
 
+# 오늘 주문이 나가지 않은 예약이 있으면 맨 위에 알린다(예정된 주문 목록에서는 사라지므로)
+if not orders.empty:
+    missed = orders[(orders["trade_date"] == today) & (orders["status"] == "failed")]
+    if not missed.empty:
+        lines = "\n".join(f"- {acct_label(r.account)} · {r.name or r.symbol} {int(r.qty)}{unit(r.account)} "
+                          f"{'매수' if r.side == 'buy' else '매도'}: {r.message or '이유 없음'}"
+                          for r in missed.itertuples())
+        st.error(f"오늘 예약 {len(missed)}건이 주문되지 않았어요.\n\n{lines}", icon=":material/error:")
+
 # ── 예약 추가 ─────────────────────────────────────────────
 st.subheader("예약 추가")
 with ui.card("at-new"):
@@ -99,6 +108,8 @@ with ui.card("at-new"):
 
     if st.button("예약하기", type="primary", icon=":material/event_available:", key="at-add"):
         err = at.validate(d, account, symbol, side, qty, session, now)
+        if not err and side == "buy":
+            err = at.over_limit(cfg, side, qty, at.estimate_price(account, symbol))
         if err:
             st.warning(err)
         else:
@@ -166,8 +177,9 @@ with st.expander("설정 · 연결 시험"):
         buf = s3.number_input("지정가 여유 (%)", 0.1, 5.0, float(cfg["buffer_pct"]), 0.1, key="at-buf",
                               help="매수는 예상체결가 × (1+여유), 매도는 × (1−여유)로 내요. 단일가에서는 이 값이 "
                                    "상한(하한) 역할만 하고 체결은 결정된 단일가로 돼요.")
-        mx = s4.number_input("1회 최대 주문금액 (원)", 10_000, 1_000_000_000, int(cfg["max_order_krw"]), 100_000,
-                             key="at-max", help="지정가 × 수량이 이 금액을 넘으면 주문하지 않아요.")
+        mx = s4.number_input("1회 최대 매수금액 (원)", 10_000, 1_000_000_000, int(cfg["max_order_krw"]), 100_000,
+                             key="at-max", help="매수 지정가 × 수량이 이 금액을 넘으면 주문하지 않아요(잘못 넣은 큰 매수 방지). "
+                                                "매도는 매도 가능 수량(보유 수량)까지만 나가서 이 한도를 적용하지 않아요.")
         if st.form_submit_button("설정 저장", type="primary"):
             at.save_settings({"enabled": enabled, "dry_run": dry, "buffer_pct": buf, "max_order_krw": mx})
             st.toast("설정을 저장했어요.")

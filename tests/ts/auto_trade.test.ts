@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { findExec, Kis, NhGold, type TokenStore } from "../../supabase/functions/auto-trade/brokers.ts";
 import {
-  cleanSettings, inWindow, kstNow, limitPrice, settle, splitKisAccount, stockTick, testBuyPrice,
+  cleanSettings, inWindow, kstNow, limitPrice, overBuyLimit, settle, splitKisAccount, stockTick, testBuyPrice,
 } from "../../supabase/functions/auto-trade/logic.ts";
 
 test("한국 시각과 단일가 시간", () => {
@@ -149,6 +149,12 @@ test("한국투자증권: 초당 호출 초과(EGW00201)면 잠시 뒤 다시 �
   const q = await kis.quote("069500");
   assert.equal(q.current, 100);
   assert.ok(n >= 3);
+});
+
+test("1회 최대 금액은 매수에만 적용", () => {
+  assert.equal(overBuyLimit("buy", 3_000_001, 3_000_000), true);
+  assert.equal(overBuyLimit("buy", 3_000_000, 3_000_000), false);
+  assert.equal(overBuyLimit("sell", 19_509_300, 3_000_000), false); // 2026-12-28 ISA 매도가 막혔던 경우
 });
 
 test("NH 금현물: 토큰 재사용, 계좌 찾기, 주문·체결·취소", async () => {
