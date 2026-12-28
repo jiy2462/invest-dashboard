@@ -60,8 +60,17 @@ def test_settings_and_next_run():
     assert at.next_run(df, TUE_10) == "내일 15:21 · 1건"
 
 
+def test_over_limit_buy_only():
+    cfg = {"buffer_pct": 1.0, "max_order_krw": 3_000_000}
+    assert at.over_limit(cfg, "buy", 100, 24_000) is None                      # 약 242만 원
+    assert "1회 최대 매수금액" in at.over_limit(cfg, "buy", 200, 24_000)       # 약 485만 원
+    assert at.over_limit(cfg, "sell", 818, 24_575) is None                     # 매도는 한도 없음
+    assert at.over_limit(cfg, "buy", 200, None) is None                        # 시세를 못 받으면 건너뜀
+
+
 def test_page_add_and_cancel(monkeypatch):
     monkeypatch.setattr(at, "now_kst", lambda: TUE_10)
+    monkeypatch.setattr(at, "estimate_price", lambda account, symbol: 24_000.0)
     page = run("auto_trade")
     assert not page.exception
     assert "꺼짐" in " ".join(m.value for m in page.markdown)
@@ -89,6 +98,26 @@ def test_page_add_and_cancel(monkeypatch):
     page.button(key=f"at-cancel-{rows[0]['id']}").click().run()
     assert fakes.TABLES["auto_orders"][0]["status"] == "canceled"
     assert len(page.dataframe) == 1
+
+
+def test_page_blocks_big_buy_and_shows_missed(monkeypatch):
+    monkeypatch.setattr(at, "now_kst", lambda: TUE_10)
+    monkeypatch.setattr(at, "estimate_price", lambda account, symbol: 24_000.0)
+    fakes.TABLES["assets"].append({"symbol": "360750.KS", "name": "TIGER 미국S&P500", "currency": "KRW"})
+    fakes.TABLES["auto_orders"].append({
+        "id": 1, "trade_date": "2026-12-15", "account": "kis_isa", "symbol": "357870", "name": "TIGER CD금리투자KIS(합성)",
+        "side": "sell", "qty": 234, "session": "close", "status": "failed", "memo": None,
+        "message": "주문금액 13,267,800원이 1회 최대 금액(3,000,000원)을 넘어요"})
+    page = run("auto_trade")
+    assert not page.exception
+    assert any("오늘 예약 1건이 주문되지 않았어요" in e.value and "TIGER CD금리" in e.value for e in page.error)
+    page.number_input(key="at-qty").set_value(200)
+    page.button(key="at-add").click().run()
+    assert len(fakes.TABLES["auto_orders"]) == 1                               # 큰 매수는 예약 안 됨
+    assert any("1회 최대 매수금액" in w.value for w in page.warning)
+    page.segmented_control(key="at-side").set_value("sell")
+    page.button(key="at-add").click().run()
+    assert len(fakes.TABLES["auto_orders"]) == 2                               # 같은 수량 매도는 예약됨
 
 
 def test_page_rejects_past_close(monkeypatch):

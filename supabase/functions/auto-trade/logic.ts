@@ -112,6 +112,11 @@ export function cleanSettings(v: unknown): Settings {
   };
 }
 
+/** 1회 최대 금액은 매수에만 적용한다(잘못 넣은 큰 매수 방지). 매도는 매도 가능 수량(보유)까지만 나간다. */
+export function overBuyLimit(side: Side, amount: number, maxKrw: number): boolean {
+  return side === "buy" && amount > maxKrw;
+}
+
 export function jobSession(job: Job): Session {
   return job === "open" || job === "check_open" ? "open" : "close";
 }
