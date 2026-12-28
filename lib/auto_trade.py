@@ -16,7 +16,7 @@ from lib.db import get_client, secret
 
 KST = ZoneInfo("Asia/Seoul")
 SETTINGS_KEY = "auto_trade"
-DEFAULTS = {"enabled": False, "dry_run": True, "buffer_pct": 1.0, "max_order_krw": 3_000_000}
+DEFAULTS = {"enabled": False, "dry_run": True, "buffer_pct": 1.0}  # 주문금액 한도는 없음(2026-12-28 사용자 요청)
 
 ACCOUNTS = {
     "kis_isa": {"label": "한투 ISA", "unit": "주"},
@@ -56,11 +56,6 @@ def clean(value) -> dict:
     try:
         b = float(v.get("buffer_pct", DEFAULTS["buffer_pct"]))
         out["buffer_pct"] = b if 0 < b <= 5 else DEFAULTS["buffer_pct"]
-    except (TypeError, ValueError):
-        pass
-    try:
-        m = float(v.get("max_order_krw", DEFAULTS["max_order_krw"]))
-        out["max_order_krw"] = m if m > 0 else DEFAULTS["max_order_krw"]
     except (TypeError, ValueError):
         pass
     return out
@@ -133,30 +128,6 @@ def validate(trade_date: date, account: str, symbol: str, side: str, qty: float,
     if trade_date == now.date() and now.time() >= RUN_AT[session]:
         at = RUN_AT[session].strftime("%H:%M")
         return f"오늘 {SESSIONS[session].split(' ')[0]} 주문 시각({at})이 지났어요. 다음 거래일로 예약해 주세요."
-    return None
-
-
-def estimate_price(account: str, symbol: str) -> float | None:
-    """예약할 때 금액을 미리 가늠할 시세(네이버). 못 받으면 None — 그때는 검사를 건너뛴다."""
-    try:
-        if account == "nh_gold":
-            from lib import market
-            return market.auto_price("MANUAL:KRX 금현물")
-        from lib import live_quote
-        return float(live_quote.fetch_naver(f"{code_of(symbol)}.KS").price)
-    except Exception:
-        return None
-
-
-def over_limit(cfg: dict, side: str, qty: float, price: float | None) -> str | None:
-    """매수 예약이 1회 최대 매수금액을 넘을 것 같으면 이유를. 매도는 보유 수량까지만 나가므로 한도를 두지 않는다."""
-    if side != "buy" or not price or price <= 0:
-        return None
-    est = float(price) * float(qty) * (1 + float(cfg.get("buffer_pct", DEFAULTS["buffer_pct"])) / 100)
-    limit = float(cfg.get("max_order_krw", DEFAULTS["max_order_krw"]))
-    if est > limit:
-        return (f"주문금액이 약 {est:,.0f}원(지정가 여유 포함)으로 1회 최대 매수금액 {limit:,.0f}원을 넘어서 "
-                f"그대로 두면 주문이 나가지 않아요. 아래 '설정 · 연결 시험'에서 한도를 올리거나 수량을 줄여 주세요.")
     return None
 
 
