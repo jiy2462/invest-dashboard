@@ -96,25 +96,18 @@ export function splitKisAccount(acct: string): { cano: string; prdt: string } {
   return { cano: digits.slice(0, 8), prdt: digits.slice(8) };
 }
 
-export type Settings = { enabled: boolean; dry_run: boolean; buffer_pct: number; max_order_krw: number };
+export type Settings = { enabled: boolean; dry_run: boolean; buffer_pct: number };
 
-export const DEFAULT_SETTINGS: Settings = { enabled: false, dry_run: true, buffer_pct: 1, max_order_krw: 3_000_000 };
+export const DEFAULT_SETTINGS: Settings = { enabled: false, dry_run: true, buffer_pct: 1 };
 
 export function cleanSettings(v: unknown): Settings {
   const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   const buf = toNum(o.buffer_pct);
-  const max = toNum(o.max_order_krw);
   return {
     enabled: o.enabled === true,
     dry_run: o.dry_run === undefined ? DEFAULT_SETTINGS.dry_run : o.dry_run === true,
     buffer_pct: buf > 0 && buf <= 5 ? buf : DEFAULT_SETTINGS.buffer_pct,
-    max_order_krw: max > 0 ? max : DEFAULT_SETTINGS.max_order_krw,
   };
-}
-
-/** 1회 최대 금액은 매수에만 적용한다(잘못 넣은 큰 매수 방지). 매도는 매도 가능 수량(보유)까지만 나간다. */
-export function overBuyLimit(side: Side, amount: number, maxKrw: number): boolean {
-  return side === "buy" && amount > maxKrw;
 }
 
 export function jobSession(job: Job): Session {

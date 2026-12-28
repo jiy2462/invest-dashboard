@@ -108,8 +108,6 @@ with ui.card("at-new"):
 
     if st.button("예약하기", type="primary", icon=":material/event_available:", key="at-add"):
         err = at.validate(d, account, symbol, side, qty, session, now)
-        if not err and side == "buy":
-            err = at.over_limit(cfg, side, qty, at.estimate_price(account, symbol))
         if err:
             st.warning(err)
         else:
@@ -173,15 +171,12 @@ with st.expander("설정 · 연결 시험"):
                             help="끄면 예약 시각이 돼도 주문하지 않아요(전체 정지 스위치).")
         dry = s2.toggle("모의 실행 (주문을 보내지 않음)", cfg["dry_run"], key="at-dry",
                         help="켜 두면 시세를 받아 낼 지정가만 계산해 기록해요. 실제 주문은 이걸 끈 뒤부터 나가요.")
-        s3, s4 = st.columns(2)
-        buf = s3.number_input("지정가 여유 (%)", 0.1, 5.0, float(cfg["buffer_pct"]), 0.1, key="at-buf",
-                              help="매수는 예상체결가 × (1+여유), 매도는 × (1−여유)로 내요. 단일가에서는 이 값이 "
-                                   "상한(하한) 역할만 하고 체결은 결정된 단일가로 돼요.")
-        mx = s4.number_input("1회 최대 매수금액 (원)", 10_000, 1_000_000_000, int(cfg["max_order_krw"]), 100_000,
-                             key="at-max", help="매수 지정가 × 수량이 이 금액을 넘으면 주문하지 않아요(잘못 넣은 큰 매수 방지). "
-                                                "매도는 매도 가능 수량(보유 수량)까지만 나가서 이 한도를 적용하지 않아요.")
+        buf = st.number_input("지정가 여유 (%)", 0.1, 5.0, float(cfg["buffer_pct"]), 0.1, key="at-buf",
+                             help="매수는 예상체결가 × (1+여유), 매도는 × (1−여유)로 내요. 단일가에서는 이 값이 "
+                                  "상한(하한) 역할만 하고 체결은 결정된 단일가로 돼요. 주문금액 한도는 없고, "
+                                  "매수는 매수 가능 금액, 매도는 보유 수량 안에서만 나가요.")
         if st.form_submit_button("설정 저장", type="primary"):
-            at.save_settings({"enabled": enabled, "dry_run": dry, "buffer_pct": buf, "max_order_krw": mx})
+            at.save_settings({"enabled": enabled, "dry_run": dry, "buffer_pct": buf})
             st.toast("설정을 저장했어요.")
             st.rerun()
 

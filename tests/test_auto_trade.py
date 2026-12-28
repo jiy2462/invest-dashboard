@@ -44,7 +44,7 @@ def test_settings_and_next_run():
     assert at.mode_label(at.load_settings()) == "꺼짐"
     at.save_settings({"enabled": True, "dry_run": False, "buffer_pct": 9, "max_order_krw": 2_000_000})
     cfg = at.load_settings()
-    assert (cfg["enabled"], cfg["dry_run"], cfg["buffer_pct"], cfg["max_order_krw"]) == (True, False, 1.0, 2_000_000)
+    assert cfg == {"enabled": True, "dry_run": False, "buffer_pct": 1.0}       # 예전 한도 값은 무시
     assert at.mode_label(cfg) == "실제 주문"
 
     assert at.next_run(at.load_orders(), TUE_10) == "예약 없음"
@@ -60,17 +60,8 @@ def test_settings_and_next_run():
     assert at.next_run(df, TUE_10) == "내일 15:21 · 1건"
 
 
-def test_over_limit_buy_only():
-    cfg = {"buffer_pct": 1.0, "max_order_krw": 3_000_000}
-    assert at.over_limit(cfg, "buy", 100, 24_000) is None                      # 약 242만 원
-    assert "1회 최대 매수금액" in at.over_limit(cfg, "buy", 200, 24_000)       # 약 485만 원
-    assert at.over_limit(cfg, "sell", 818, 24_575) is None                     # 매도는 한도 없음
-    assert at.over_limit(cfg, "buy", 200, None) is None                        # 시세를 못 받으면 건너뜀
-
-
 def test_page_add_and_cancel(monkeypatch):
     monkeypatch.setattr(at, "now_kst", lambda: TUE_10)
-    monkeypatch.setattr(at, "estimate_price", lambda account, symbol: 24_000.0)
     page = run("auto_trade")
     assert not page.exception
     assert "꺼짐" in " ".join(m.value for m in page.markdown)
@@ -100,9 +91,8 @@ def test_page_add_and_cancel(monkeypatch):
     assert len(page.dataframe) == 1
 
 
-def test_page_blocks_big_buy_and_shows_missed(monkeypatch):
+def test_page_big_orders_and_missed_alert(monkeypatch):
     monkeypatch.setattr(at, "now_kst", lambda: TUE_10)
-    monkeypatch.setattr(at, "estimate_price", lambda account, symbol: 24_000.0)
     fakes.TABLES["assets"].append({"symbol": "360750.KS", "name": "TIGER 미국S&P500", "currency": "KRW"})
     fakes.TABLES["auto_orders"].append({
         "id": 1, "trade_date": "2026-12-15", "account": "kis_isa", "symbol": "357870", "name": "TIGER CD금리투자KIS(합성)",
@@ -111,13 +101,13 @@ def test_page_blocks_big_buy_and_shows_missed(monkeypatch):
     page = run("auto_trade")
     assert not page.exception
     assert any("오늘 예약 1건이 주문되지 않았어요" in e.value and "TIGER CD금리" in e.value for e in page.error)
-    page.number_input(key="at-qty").set_value(200)
+    page.number_input(key="at-qty").set_value(5000)
     page.button(key="at-add").click().run()
-    assert len(fakes.TABLES["auto_orders"]) == 1                               # 큰 매수는 예약 안 됨
-    assert any("1회 최대 매수금액" in w.value for w in page.warning)
+    assert len(fakes.TABLES["auto_orders"]) == 2                               # 큰 매수도 금액 한도 없이 예약
+    assert not page.warning
     page.segmented_control(key="at-side").set_value("sell")
     page.button(key="at-add").click().run()
-    assert len(fakes.TABLES["auto_orders"]) == 2                               # 같은 수량 매도는 예약됨
+    assert len(fakes.TABLES["auto_orders"]) == 3
 
 
 def test_page_rejects_past_close(monkeypatch):

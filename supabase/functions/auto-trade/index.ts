@@ -17,7 +17,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { type Broker, findExec, Kis, NhGold, type TokenStore } from "./brokers.ts";
 import {
-  cleanSettings, inWindow, type Job, jobSession, kstNow, limitPrice, overBuyLimit, settle, type Session, testBuyPrice,
+  cleanSettings, inWindow, type Job, jobSession, kstNow, limitPrice, settle, type Session, testBuyPrice,
   WINDOWS,
 } from "./logic.ts";
 
@@ -112,13 +112,9 @@ async function placeOne(row: Row, session: Session, cfg: ReturnType<typeof clean
   try {
     const q = await b.quote(row.symbol);
     const price = limitPrice({ side: row.side, ref: q.ref, bufferPct: cfg.buffer_pct, upper: q.upper, lower: q.lower, tick: b.tick });
-    const amount = price * row.qty;
     const base = { ref_price: q.ref, order_price: price };
     const note = `기준가 ${q.ref.toLocaleString()}원(${q.expected > 0 ? "예상체결가" : "현재가"}) → 지정가 ${price.toLocaleString()}원`;
-    if (overBuyLimit(row.side, amount, cfg.max_order_krw)) {
-      await update(row, base);
-      return fail(`주문금액 ${Math.round(amount).toLocaleString()}원이 1회 최대 매수금액(${cfg.max_order_krw.toLocaleString()}원)을 넘어요`);
-    }
+    // 주문금액 한도는 두지 않는다(사용자 요청). 매수 가능 수량(예수금)·매도 가능 수량(보유)만 확인한다.
     const can = await b.orderable(row.symbol, row.side, price);
     if (can < row.qty) {
       await update(row, base, note);
