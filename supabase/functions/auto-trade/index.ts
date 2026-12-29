@@ -12,7 +12,8 @@
 // 인증: 헤더 x-cron-token = Edge Function 시크릿 AUTO_TRADE_TOKEN. (JWT 확인은 끈다)
 // 증권사 키(Edge Function 시크릿, 저장소에는 절대 넣지 않음):
 //   KIS_ISA_APPKEY / KIS_ISA_APPSECRET / KIS_ISA_ACCOUNT (12345678-01)
-//   KIS_PENSION_APPKEY / KIS_PENSION_APPSECRET / KIS_PENSION_ACCOUNT
+//   KIS_PENSION_APPKEY / KIS_PENSION_APPSECRET / KIS_PENSION_ACCOUNT      (연금저축 1, 세액공제용)
+//   KIS_PENSION2_APPKEY / KIS_PENSION2_APPSECRET / KIS_PENSION2_ACCOUNT   (연금저축 비과세)
 //   NH_APPKEY / NH_APPSECRET / (선택) NH_ACCOUNT — 없으면 계좌 목록에서 운영 계좌를 찾는다
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { type Broker, findExec, Kis, NhGold, type TokenStore } from "./brokers.ts";
@@ -25,8 +26,12 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 const env = (k: string) => (Deno.env.get(k) ?? "").trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const LABELS: Record<string, string> = { kis_isa: "한투 ISA", kis_pension: "한투 연금저축", nh_gold: "NH 금현물" };
-const SAMPLE: Record<string, string> = { kis_isa: "069500", kis_pension: "069500", nh_gold: "M04020000" };
+const LABELS: Record<string, string> = {
+  kis_isa: "한투 ISA", kis_pension: "한투 연금저축(세액공제)", kis_pension2: "한투 연금저축 비과세", nh_gold: "NH 금현물",
+};
+const SAMPLE: Record<string, string> = { kis_isa: "069500", kis_pension: "069500", kis_pension2: "069500", nh_gold: "M04020000" };
+// 한투 계좌별 시크릿 이름 앞부분
+const KIS_PREFIX: Record<string, string> = { kis_isa: "KIS_ISA", kis_pension: "KIS_PENSION", kis_pension2: "KIS_PENSION2" };
 
 const store: TokenStore = {
   async get(name) {
@@ -42,8 +47,8 @@ const store: TokenStore = {
 };
 
 function broker(account: string): Broker | null {
-  if (account === "kis_isa" || account === "kis_pension") {
-    const p = account === "kis_isa" ? "KIS_ISA" : "KIS_PENSION";
+  if (account in KIS_PREFIX) {
+    const p = KIS_PREFIX[account];
     // 연금저축 키를 따로 넣지 않았으면 ISA 키를 같이 쓴다(계좌번호는 따로)
     const key = env(`${p}_APPKEY`) || env("KIS_ISA_APPKEY");
     const secret = env(`${p}_APPSECRET`) || env("KIS_ISA_APPSECRET");

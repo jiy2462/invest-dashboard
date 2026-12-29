@@ -20,7 +20,8 @@ DEFAULTS = {"enabled": False, "dry_run": True, "buffer_pct": 1.0}  # 주문금�
 
 ACCOUNTS = {
     "kis_isa": {"label": "한투 ISA", "unit": "주"},
-    "kis_pension": {"label": "한투 연금저축", "unit": "주"},
+    "kis_pension": {"label": "한투 연금저축(세액공제)", "unit": "주"},
+    "kis_pension2": {"label": "한투 연금저축 비과세", "unit": "주"},
     "nh_gold": {"label": "NH 금현물", "unit": "g"},
 }
 GOLD_SYMBOL, GOLD_NAME = "M04020000", "KRX 금현물"
