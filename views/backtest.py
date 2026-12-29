@@ -188,7 +188,7 @@ def open_saved(run_id: int) -> None:
     st.session_state["bt_trend"] = bool(cfg.get("btc_trend"))
     st.session_state["bt_cost"] = bool(cfg.get("costs"))
     if cfg.get("costs"):
-        st.session_state["bt_cost_over"] = {k: {"trade": v.get("trade"), "er": v.get("er")}
+        st.session_state["bt_cost_over"] = {k: {"trade": v.get("trade"), "sell": bt.cost_pair(v)[1], "er": v.get("er")}
                                             for k, v in cfg["costs"].items()}
         st.session_state["bt_cost_ver"] = st.session_state.get("bt_cost_ver", 0) + 1
     ports = (cfg.get("portfolios") or [])[:MAX_SLOTS]
@@ -197,6 +197,10 @@ def open_saved(run_id: int) -> None:
     for i, p in enumerate(ports):
         set_rows(i, rows_of(p["weights"]))
         st.session_state[f"bt_name{i}"] = p["name"]
+
+
+def fee_text(buy: float, sell: float) -> str:
+    return f"{buy:g}%" if abs(buy - sell) < 1e-12 else f"매수 {buy:g}%·매도 {sell:g}%"
 
 
 def settings_text(cfg: dict) -> str:
@@ -209,7 +213,7 @@ def settings_text(cfg: dict) -> str:
     trend = " · 비트코인 돌파 버전 함께 비교" if cfg.get("btc_trend") else ""
     costs = cfg.get("costs")
     cost = (" · 수수료·연보수 반영 (" + ", ".join(
-        f"{bt.label_of(k)} {float(v.get('trade') or 0):g}%" + (f"/보수 {float(v['er']):g}%" if v.get("er") is not None else "")
+        f"{bt.label_of(k)} {fee_text(*bt.cost_pair(v))}" + (f"/보수 {float(v['er']):g}%" if v.get("er") is not None else "")
         for k, v in costs.items()) + ")") if costs else " · 수수료·연보수 미반영"
     return (f"{cfg.get('start')} ~ {cfg.get('end')} · 계산 통화 {ccy} · 초기 {sym}{float(cfg.get('initial') or 0):,.0f}"
             f" · 월 적립 {sym}{float(cfg.get('monthly') or 0):,.0f} · 리밸런싱 {bt.REBALANCE.get(cfg.get('rebalance'), '–')}"
@@ -360,18 +364,21 @@ with ui.card("bt-costs"):
         over = st.session_state["bt_cost_over"]
         cost_df = pd.DataFrame([{
             "key": k, "자산": bt.label_of(k), "기준": cost_defaults[k]["basis"],
-            "매매 수수료(%)": (over.get(k) or {}).get("trade", cost_defaults[k]["trade"]),
+            "매수 수수료(%)": (over.get(k) or {}).get("trade", cost_defaults[k]["trade"]),
+            "매도 수수료(%)": (over.get(k) or {}).get("sell", cost_defaults[k]["sell"]),
             "연보수(%)": (over.get(k) or cost_defaults[k]).get("er"),
         } for k in cost_keys])
         with st.expander("비용 가정 (자산별) · 고치면 이번 계산에 써요"):
-            st.caption("매매 수수료는 살 때(초기·월 적립)와 리밸런싱으로 사고팔 때 거래금액에 매겨요. "
+            st.caption("매수 수수료는 살 때(초기·월 적립·리밸런싱으로 살 때), 매도 수수료는 리밸런싱으로 팔 때 "
+                       "거래금액에 매겨요. 증권사 요율이 날짜별로 바뀌면 가장 나중 요율(앞으로 낼 요율)을 기본값으로 써요. "
                        "연보수는 내가 살 ETF 기준이고, ETF 가격에 이미 들어 있는 보수와의 차이만 조정해요. "
                        "기본값은 ‘포트폴리오 → 설정 → 수수료·연보수’ 요율에서 와요. 연보수 칸을 비우면 데이터 그대로 써요.")
             ed = st.data_editor(
                 cost_df, hide_index=True, width="stretch", disabled=["자산", "기준"],
                 key=f"bt_cost_ed_{'-'.join(cost_keys)}_{st.session_state.get('bt_cost_ver', 0)}",
                 column_config={"key": None,
-                               "매매 수수료(%)": st.column_config.NumberColumn(min_value=0.0, format="%.4f"),
+                               "매수 수수료(%)": st.column_config.NumberColumn(min_value=0.0, format="%.4f"),
+                               "매도 수수료(%)": st.column_config.NumberColumn(min_value=0.0, format="%.4f"),
                                "연보수(%)": st.column_config.NumberColumn(min_value=0.0, format="%.4f")})
             if st.button("기본값으로", key="bt_cost_reset"):
                 st.session_state["bt_cost_over"] = {}
@@ -379,15 +386,17 @@ with ui.card("bt-costs"):
                 st.rerun()
         costs = {}
         for _, r in ed.iterrows():
-            trade = 0.0 if pd.isna(r["매매 수수료(%)"]) else float(r["매매 수수료(%)"])
+            trade = 0.0 if pd.isna(r["매수 수수료(%)"]) else float(r["매수 수수료(%)"])
+            sell = trade if pd.isna(r["매도 수수료(%)"]) else float(r["매도 수수료(%)"])
             er = None if pd.isna(r["연보수(%)"]) else float(r["연보수(%)"])
-            costs[r["key"]] = {"trade": trade, "er": er}
+            costs[r["key"]] = {"trade": trade, "sell": sell, "er": er}
             d = cost_defaults[r["key"]]
-            if abs(trade - d["trade"]) > 1e-12 or er != d["er"]:
-                over[r["key"]] = {"trade": trade, "er": er}
+            if abs(trade - d["trade"]) > 1e-12 or abs(sell - d["sell"]) > 1e-12 or er != d["er"]:
+                over[r["key"]] = {"trade": trade, "sell": sell, "er": er}
             else:
                 over.pop(r["key"], None)
-        st.caption(" · ".join(f"{bt.label_of(k)} {v['trade']:g}%" + (f", 보수 {v['er']:g}%" if v["er"] is not None else "")
+        st.caption(" · ".join(f"{bt.label_of(k)} {fee_text(v['trade'], v['sell'])}"
+                              + (f", 보수 {v['er']:g}%" if v["er"] is not None else "")
                               for k, v in costs.items()))
 
 if st.button("백테스트 실행", type="primary", disabled=not portfolios):

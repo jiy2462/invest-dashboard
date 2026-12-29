@@ -197,9 +197,9 @@ def acc_label(i) -> str:
     return "선택 안 함" if i is None else acc_name.get(i, str(i))
 
 
-def auto_fee(account, qty: float, price: float, ccy: str) -> tuple[float | None, float]:
-    """계좌 증권사 요율과 그 요율로 계산한 매매 수수료. (요율 %, 수수료)"""
-    r = fees.rate_for_account(account, accounts, rates)
+def auto_fee(account, qty: float, price: float, ccy: str, side: str, on) -> tuple[float | None, float]:
+    """계좌 증권사의 거래일·매수/매도 요율과 그 요율로 계산한 매매 수수료. (요율 %, 수수료)"""
+    r = fees.rate_for_account(account, accounts, rates, side, on)
     return r, fees.trade_fee(qty, price, r, ccy)
 
 
@@ -399,15 +399,15 @@ with tab_buy:
                                    format="%.2f", key="buy-fx", help="원화 원가 계산용. 현재 환율이 미리 들어가 있어요.")
         b_memo = st.text_input("메모", placeholder="정기 매수, 5% 하락 분할 …", key="buy-memo")
         go_buy = st.form_submit_button("매수 저장", type="primary", disabled=not b_sym)
-    st.caption("수수료를 비워 두면 계좌 증권사 요율로 자동 계산해요 (" + ", ".join(
-        f"{k} {v:g}%" for k, v in rates["brokers"].items()) + "). 요율은 ‘설정 → 수수료·연보수’에서 바꿀 수 있어요.")
+    st.caption("수수료를 비워 두면 계좌 증권사의 매수 날짜 요율로 자동 계산해요 (" + fees.rates_text(rates)
+               + "). 요율은 ‘설정 → 수수료·연보수’에서 바꿀 수 있어요.")
     if go_buy:
         if b_qty <= 0 or b_price <= 0:
             st.error("주식 수와 주식 가격을 넣어 주세요.")
         else:
             if b_new:
                 pf.upsert_asset(**b_new)
-            b_rate, b_auto = auto_fee(b_acc, b_qty, b_price, b_ccy)
+            b_rate, b_auto = auto_fee(b_acc, b_qty, b_price, b_ccy, "buy", b_date)
             b_fee = b_auto if b_fee is None else b_fee
             pf.add_transaction({"trade_date": b_date, "account_id": b_acc, "symbol": b_sym, "side": "buy",
                                 "quantity": b_qty, "price": b_price, "currency": b_ccy, "fee": b_fee,
@@ -694,7 +694,7 @@ with tab_tx:
     if side == "dividend":
         fee = fee_in or 0.0
     else:
-        tx_rate, tx_auto = auto_fee(account, qty, price, ccy)
+        tx_rate, tx_auto = auto_fee(account, qty, price, ccy, side, tdate)
         fee = tx_auto if fee_in is None else fee_in
     fx_rate = None
     if ccy != "KRW":
@@ -707,7 +707,7 @@ with tab_tx:
                    (f" ≈ ₩{amount * fx_rate:,.0f}" if fx_rate else "") +
                    (f" · 수수료 {fee:,.2f} {ccy}" if side != "dividend" else ""))
     if side != "dividend" and fee_in is None:
-        st.caption(fees.fee_hint(tx_rate, tx_auto, ccy))
+        st.caption(fees.fee_hint(tx_rate, tx_auto, ccy, side))
     held_qty = float(positions.set_index("symbol")["quantity"].get(sym, 0.0)) if sym and not positions.empty else 0.0
     if side == "sell" and sym and qty > held_qty + 1e-9:
         st.warning(f"보유 수량({held_qty:g})보다 많이 팔 수 없어요.")
@@ -828,10 +828,10 @@ with tab_inbox:
             if i_side == "dividend":
                 i_fee = i_fee_in or 0.0
             else:
-                i_rate, i_auto = auto_fee(i_acc, i_qty, i_price, i_ccy)
+                i_rate, i_auto = auto_fee(i_acc, i_qty, i_price, i_ccy, i_side, i_date)
                 i_fee = i_auto if i_fee_in is None else i_fee_in
                 if i_fee_in is None and i_qty > 0 and i_price > 0:
-                    st.caption(fees.fee_hint(i_rate, i_auto, i_ccy))
+                    st.caption(fees.fee_hint(i_rate, i_auto, i_ccy, i_side))
             i_fx = None
             if i_ccy != "KRW":
                 i_fx = c4.number_input(f"환율 (원/{i_ccy})", min_value=0.0, value=float(fx.get(i_ccy, 0.0)), step=1.0,
@@ -1131,18 +1131,30 @@ with tab_set:
 
     st.subheader("수수료·연보수")
     st.caption("매매 수수료율은 계좌의 ‘증권사’ 이름과 같은 줄을 써요. 거래를 넣을 때 수수료 칸을 비워 두면 "
-               "거래금액 × 요율로 계산해 넣어요(원화는 원 미만 버림). 알림에 수수료가 적혀 있으면 그 값을 써요. "
-               "연보수는 보유 현황의 ‘연보수’ 칸과 백테스트의 비용 가정에 쓰여요.")
-    r1, r2 = st.columns(2)
-    broker_df = pd.DataFrame({"증권사": list(rates["brokers"]), "수수료율(%)": list(rates["brokers"].values())})
+               "거래금액 × 요율로 계산해 넣어요(원화는 원 미만 버림). 한 증권사에 줄이 여러 개면 거래일이 "
+               "‘적용 시작일’ 이후인 줄 중 가장 늦게 시작한 줄을 써요(시작일이 비면 처음부터). "
+               "알림에 수수료가 적혀 있으면 그 값을 써요. 연보수는 보유 현황의 ‘연보수’ 칸과 백테스트의 비용 가정에 쓰여요.")
+    r1, r2 = st.columns([3, 2])
+    broker_df = pd.DataFrame({
+        "증권사": [r["broker"] for r in rates["broker_rates"]],
+        "적용 시작일": [pd.Timestamp(r["from"]).date() if r["from"] else None for r in rates["broker_rates"]],
+        "매수(%)": [r["buy"] for r in rates["broker_rates"]],
+        "매도(%)": [r["sell"] for r in rates["broker_rates"]],
+    })
     er_df = pd.DataFrame({"티커": list(rates["expense"]), "연보수(%)": list(rates["expense"].values())})
     with r1:
         st.markdown("**매매 수수료율 (증권사별)**")
         b_edit = st.data_editor(broker_df, num_rows="dynamic", hide_index=True, width="stretch", key="fee-broker",
-                                column_config={"증권사": st.column_config.SelectboxColumn(
-                                    options=sorted(set(accounts["broker"].dropna()) | set(rates["brokers"])),
-                                    required=True),
-                                    "수수료율(%)": st.column_config.NumberColumn(min_value=0, format="%.4f")})
+                                column_config={
+                                    "증권사": st.column_config.SelectboxColumn(
+                                        options=sorted(set(accounts["broker"].dropna())
+                                                       | {r["broker"] for r in rates["broker_rates"]}),
+                                        required=True),
+                                    "적용 시작일": st.column_config.DateColumn(
+                                        format="YYYY-MM-DD", help="이 날 거래부터 이 요율. 비우면 처음부터"),
+                                    "매수(%)": st.column_config.NumberColumn(min_value=0, format="%.4f"),
+                                    "매도(%)": st.column_config.NumberColumn(
+                                        min_value=0, format="%.4f", help="비우면 매수와 같은 요율")})
     with r2:
         st.markdown("**ETF 연보수 (종목별)**")
         e_edit = st.data_editor(er_df, num_rows="dynamic", hide_index=True, width="stretch", key="fee-expense",
@@ -1152,7 +1164,8 @@ with tab_set:
         if e_names:
             st.caption("등록된 종목: " + ", ".join(e_names))
     if st.button("수수료·연보수 저장", key="save-fees", type="primary"):
-        fees.save(dict(zip(b_edit["증권사"], b_edit["수수료율(%)"])), dict(zip(e_edit["티커"], e_edit["연보수(%)"])))
+        fees.save([{"broker": r["증권사"], "from": r["적용 시작일"], "buy": r["매수(%)"], "sell": r["매도(%)"]}
+                   for _, r in b_edit.iterrows()], dict(zip(e_edit["티커"], e_edit["연보수(%)"])))
         for k in ("fee-broker", "fee-expense"):
             st.session_state.pop(k, None)
         st.toast("수수료·연보수를 저장했어요.")
