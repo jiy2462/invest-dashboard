@@ -128,19 +128,26 @@ CRYPTO_FEE = 0.05   # 업비트 원화 마켓 수수료 (비트코인 화면·�
 
 
 def default_costs(keys, rates: dict) -> dict[str, dict]:
-    """자산별 기본 비용 가정. {키: {"trade": 매매 수수료 %, "er": 연보수 %/년 또는 None(조정 안 함), "basis": 설명}}
+    """자산별 기본 비용 가정.
 
-    rates는 lib.fees.merge() 모양({"brokers": {증권사: %}, "expense": {티커: %}}).
+    {키: {"trade": 매수 수수료 %, "sell": 매도 수수료 %, "er": 연보수 %/년 또는 None(조정 안 함), "basis": 설명}}
+    rates는 lib.fees.merge() 모양. 증권사 요율이 날짜별로 바뀌면 가장 나중에 시작하는 요율(앞으로 낼 요율)을 쓴다.
     """
-    brokers, expense = rates.get("brokers", {}), rates.get("expense", {})
-    us, kr = brokers.get("메리츠증권", 0.0), brokers.get("한국투자증권", 0.0)
+    from lib import fees as fee_lib
+
+    expense = rates.get("expense", {})
+
+    def rate(broker: str, side: str) -> float:
+        r = fee_lib.broker_rate(rates, broker, side)
+        return r if r is not None else 0.0
+
     out: dict[str, dict] = {}
     for k in keys:
         if k in ("BTC",):
-            out[k] = {"trade": CRYPTO_FEE, "er": None, "basis": f"업비트 {CRYPTO_FEE:g}%"}
+            out[k] = {"trade": CRYPTO_FEE, "sell": CRYPTO_FEE, "er": None, "basis": f"업비트 {CRYPTO_FEE:g}%"}
             continue
         if k in TREND_BASE:
-            out[k] = {"trade": 0.0, "er": None, "basis": f"전환할 때 {TREND_FEE:g}% (전략 안에서 계산)"}
+            out[k] = {"trade": 0.0, "sell": 0.0, "er": None, "basis": f"전환할 때 {TREND_FEE:g}% (전략 안에서 계산)"}
             continue
         if k in MY_VEHICLE:
             broker, sym, name = MY_VEHICLE[k]
@@ -149,7 +156,7 @@ def default_costs(keys, rates: dict) -> dict[str, dict]:
                 er = 0.0
             if er is None:   # 내 종목 연보수를 모르면 대표 ETF 보수 기준
                 er = EMBEDDED_ER.get(chain_of(k)[0])
-            out[k] = {"trade": brokers.get(broker, 0.0), "er": er,
+            out[k] = {"trade": rate(broker, "buy"), "sell": rate(broker, "sell"), "er": er,
                       "basis": f"{name} · {broker.replace('증권', '')}"}
             continue
         first = chain_of(k)[0]
@@ -161,8 +168,17 @@ def default_costs(keys, rates: dict) -> dict[str, dict]:
         else:   # 직접 입력 티커: 그 종목 가격에 보수가 이미 들어 있으니 내가 연보수를 적어 둔 종목만 조정 0
             er = mine
             basis = f"{first} · {'한국투자' if krw else '메리츠'}"
-        out[k] = {"trade": kr if krw else us, "er": er, "basis": basis}
+        broker = "한국투자증권" if krw else "메리츠증권"
+        out[k] = {"trade": rate(broker, "buy"), "sell": rate(broker, "sell"), "er": er, "basis": basis}
     return out
+
+
+def cost_pair(c: dict | None) -> tuple[float, float]:
+    """비용 가정 한 줄 → (매수 %, 매도 %). 예전에 저장한 결과처럼 매도 값이 없으면 매수와 같게."""
+    c = c or {}
+    buy = float(c.get("trade") or 0.0)
+    sell = c.get("sell")
+    return buy, buy if sell is None else float(sell)
 
 
 def apply_expense(series: pd.Series, segments: list[dict], er: float | None) -> tuple[pd.Series, dict[str, float]]:
@@ -438,21 +454,25 @@ def _period_key(ts: pd.Timestamp, kind: str):
 
 
 def simulate(prices: pd.DataFrame, weights: dict[str, float], initial: float, monthly: float,
-             rebalance: str, fees: dict[str, float] | None = None) -> pd.DataFrame:
+             rebalance: str, fees: dict[str, float | tuple[float, float]] | None = None) -> pd.DataFrame:
     """가격표(열=자산, 기준 통화)와 비중으로 매일 평가금액을 계산한다.
 
     - 첫날 초기 금액을 비중대로 산다.
     - 매달 첫 거래일에 월 적립금을 비중대로 산다.
     - 리밸런싱 주기의 첫 거래일에 전체를 목표 비중으로 맞춘다.
-    - fees(자산별 매매 수수료 %)가 있으면 살 때·팔 때마다 거래금액 × 요율을 뗀다.
-      리밸런싱 수수료는 사고파는 금액 합에 매기고, 남은 돈을 목표 비중대로 나눈다.
+    - fees(자산별 매매 수수료 %, 숫자 하나면 매수·매도 같은 요율, (매수, 매도)면 따로)가 있으면
+      살 때·팔 때마다 거래금액 × 요율을 뗀다. 리밸런싱 때는 사는 금액엔 매수 요율, 파는 금액엔 매도 요율을
+      매기고, 남은 돈을 목표 비중대로 나눈다.
     돌려주는 표: value(평가금액), invested(누적 투자금), nav(적립금 영향을 뺀 수익 지수, 1에서 시작),
     fees(누적 매매 수수료). 수수료는 nav에도 반영된다(낸 만큼 수익률이 낮아짐).
     """
     cols = [c for c in weights if c in prices.columns]
     w = np.array([weights[c] for c in cols], dtype=float)
     w = w / w.sum()
-    f = np.array([(fees or {}).get(c, 0.0) or 0.0 for c in cols], dtype=float) / 100
+    pair = [(fees or {}).get(c, 0.0) or 0.0 for c in cols]
+    pair = [x if isinstance(x, (tuple, list)) else (x, x) for x in pair]
+    f = np.array([float(b or 0.0) for b, _ in pair], dtype=float) / 100          # 매수
+    fs = np.array([float(s or 0.0) for _, s in pair], dtype=float) / 100         # 매도
     p = prices[cols].to_numpy(dtype=float)
     idx = prices.index
     units = initial * w * (1 - f) / p[0]
@@ -475,7 +495,8 @@ def simulate(prices: pd.DataFrame, weights: dict[str, float], initial: float, mo
             val += monthly - cost
             paid += cost
         if rebalance != "none" and _period_key(idx[i], rebalance) != _period_key(idx[i - 1], rebalance):
-            cost = float((np.abs(val * w - units * p[i]) * f).sum())
+            diff = val * w - units * p[i]           # + 살 금액, − 팔 금액
+            cost = float((np.clip(diff, 0, None) * f + np.clip(-diff, 0, None) * fs).sum())
             if val > 0:
                 nav *= (val - cost) / val
             val -= cost
@@ -683,7 +704,7 @@ def run_backtest(portfolios: list[Portfolio], start: date, end: date, initial: f
             notes.append(f"'{p.name}'은(는) 기간 안에 데이터가 부족해요.")
             continue
         sim = simulate(frame, w, initial, monthly, rebalance,
-                       {k: (costs.get(k) or {}).get("trade") or 0.0 for k in w})
+                       {k: cost_pair(costs.get(k)) for k in w})
         stats = metrics(sim, rf_idx)
         f = fx.reindex(sim.index.union(fx.index)).ffill().reindex(sim.index)
         other = sim["value"] / f if base == "KRW" else sim["value"] * f
