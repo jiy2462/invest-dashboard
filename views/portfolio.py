@@ -784,6 +784,7 @@ with tab_inbox:
         st.warning("알림 대기함 표를 읽지 못했어요. Supabase에 `supabase/006_trade_inbox.sql`이 적용됐는지 확인해 주세요.")
     elif inbox.empty:
         st.info("대기 중인 알림이 없어요.")
+    acc_numbers = ib.load_numbers() if not inbox.empty else {}
     for _, item in inbox.head(INBOX_SHOW).iterrows():
         iid = int(item["id"])
         p = f"ib{iid}"
@@ -804,8 +805,10 @@ with tab_inbox:
             i_sym, i_ccy, i_new = pick_symbol(p, allow_none=True)
             c1, c2 = st.columns(2)
             i_date = c1.date_input("날짜", guess["trade_date"], key=f"{p}-date")
-            # 이 종목을 마지막으로 저장한 계좌를 기본값으로 (종목을 바꾸면 그 종목 기준으로 다시 고른다).
-            acc_guess = ib.account_for(item["source"], accounts, tx_all, i_sym)
+            # 알림의 계좌번호를 아는 계좌 → 이 종목을 마지막으로 저장한 계좌 순으로 기본값을 고른다
+            # (종목을 바꾸면 그 종목 기준으로 다시 고른다).
+            i_no = ib.account_no(item["title"], item["body"])
+            acc_guess = ib.account_for(item["source"], accounts, tx_all, i_sym, i_no, acc_numbers)
             i_acc = c2.selectbox("계좌", acc_ids, format_func=acc_label, key=f"{p}-account-{i_sym}",
                                  index=acc_ids.index(acc_guess) if acc_guess in acc_ids else 0)
             c1, c2, c3, c4 = st.columns(4)
@@ -842,6 +845,7 @@ with tab_inbox:
                                              "side": i_side, "quantity": i_qty, "price": i_price, "currency": i_ccy,
                                              "fee": i_fee, "fx_rate": i_fx or None, "memo": "알림 자동 입력"})
                 ib.mark(iid, "done", new_id)
+                acc_numbers = ib.learn_number(acc_numbers, i_no, i_acc)
                 st.toast(f"{name_of(i_sym) if not i_new else i_new['name']} {pf.SIDES[i_side]} 기록을 저장했어요.")
                 stay_on_inbox()
                 st.rerun()

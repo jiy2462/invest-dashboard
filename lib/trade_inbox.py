@@ -17,6 +17,9 @@ from lib.db import get_client
 KST = timezone(timedelta(hours=9))
 SOURCES = {"upbit": "업비트", "kis": "한국투자증권", "meritz": "메리츠증권", "nh": "NH투자증권", "other": "기타"}
 COLUMNS = ["id", "received_at", "source", "title", "body", "status", "transaction_id", "handled_at", "raw"]
+# 알림에 찍힌 (가려진) 계좌번호 → 계좌 id. app_settings에 둔다(저장소는 공개라 번호를 코드에 넣지 않는다).
+# 예: {"64****80-01": 1}. 대기함에서 [거래내역에 넣기]를 누르면 고른 계좌로 배워 둔다.
+NUMBERS_KEY = "inbox_account_numbers"
 
 _NUM = r"([\d,]+(?:\.\d+)?)"
 
@@ -167,6 +170,32 @@ def parse(title: str | None, body: str, source: str, assets: pd.DataFrame, recei
             "trade_date": _date(text, today), "source": source}
 
 
+def account_no(title: str | None, body: str) -> str | None:
+    """알림의 계좌번호(증권사가 가린 그대로, 예: 64****80-01). 없으면 None."""
+    text = unicodedata.normalize("NFC", f"{title or ''}\n{body or ''}")
+    m = re.search(r"계좌\s*번호\s*[:：]?\s*([0-9*]{2,}[0-9*\-]*[0-9*])", text)
+    return m.group(1) if m and re.search(r"\d", m.group(1)) else None
+
+
+def load_numbers() -> dict:
+    from lib import portfolio as pf
+    try:
+        v = pf.get_setting(NUMBERS_KEY, {})
+    except Exception:
+        return {}
+    return {str(k): int(i) for k, i in v.items() if str(i).lstrip("-").isdigit()} if isinstance(v, dict) else {}
+
+
+def learn_number(numbers: dict, number: str | None, account_id) -> dict:
+    """대기함에서 저장할 때 고른 계좌를 그 계좌번호의 계좌로 기억한다(바뀐 경우에만 저장)."""
+    if not number or account_id is None or numbers.get(number) == int(account_id):
+        return numbers
+    from lib import portfolio as pf
+    numbers = {**numbers, number: int(account_id)}
+    pf.set_setting(NUMBERS_KEY, numbers)
+    return numbers
+
+
 def broker_accounts(source: str, accounts: pd.DataFrame) -> list:
     """알림 보낸 회사의 계좌들 (증권사 이름이 같은 계좌, 없으면 계좌 이름에 회사 이름이 든 계좌)."""
     broker = SOURCES.get(source)
@@ -179,12 +208,15 @@ def broker_accounts(source: str, accounts: pd.DataFrame) -> list:
 
 
 def account_for(source: str, accounts: pd.DataFrame, history: pd.DataFrame | None = None,
-                symbol: str | None = None):
+                symbol: str | None = None, number: str | None = None, numbers: dict | None = None):
     """대기함 알림의 기본 계좌.
 
+    0) 알림의 계좌번호를 아는 계좌 (같은 증권사에 계좌가 여럿일 때 이걸로 가른다)
     1) 이 종목을 마지막으로 저장한 계좌 (알림 보낸 회사의 계좌 중에서. 회사를 모르면 어느 계좌든)
     2) 그런 기록이 없으면 알림 보낸 회사의 첫 계좌
     """
+    if number and numbers and number in numbers and not accounts.empty and numbers[number] in set(accounts["id"]):
+        return int(numbers[number])
     ids = broker_accounts(source, accounts)
     if symbol and history is not None and not history.empty:
         past = history[(history["symbol"] == symbol) & history["account_id"].notna()]

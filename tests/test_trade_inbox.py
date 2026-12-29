@@ -193,3 +193,37 @@ def test_parse_nh_gold_alias():
             ("buy", "MANUAL:KRX 금현물", 1, price, "KRW")
     # 금현물을 등록하지 않았으면 없는 종목을 만들어 넣지 않는다.
     assert ib.parse(None, multi, "nh", ASSETS[ASSETS["symbol"] != "MANUAL:KRX 금현물"], GOT)["symbol"] is None
+
+
+def test_account_no_reads_masked_number():
+    body = ("\n한국투자증권\n[한국투자증권 체결안내]15:30\n*계좌번호:43****26-22\n*계좌명:홍길동\n"
+            "*매매구분:현금매수체결\n*종목명:KODEX 미국나스닥100(379810)\n*체결수량:16주")
+    assert ib.account_no(None, body) == "43****26-22"
+    assert ib.account_no(None, "계좌번호 : 123-45-678901") == "123-45-678901"
+    assert ib.account_no("카카오톡", "오늘 저녁 뭐 먹어?") is None
+
+
+def test_account_for_prefers_known_account_number():
+    acc = pd.DataFrame([{"id": 1, "name": "ISA", "broker": "한국투자증권"},
+                        {"id": 6, "name": "연금저축 1(세액공제용)", "broker": "한국투자증권"},
+                        {"id": 7, "name": "연금저축 비과세", "broker": "한국투자증권"}])
+    hist = pd.DataFrame([{"id": 12, "trade_date": date(2026, 12, 11), "account_id": 6, "symbol": "379810.KS"}])
+    nums = {"43****26-22": 7, "64****95-22": 6, "11****11-01": 99}
+    # 같은 종목을 연금저축 1에서 샀어도, 알림 계좌번호가 비과세 계좌면 비과세 계좌
+    assert ib.account_for("kis", acc, hist, "379810.KS", "43****26-22", nums) == 7
+    # 모르는 번호 → 예전 규칙(이 종목을 마지막으로 저장한 계좌)
+    assert ib.account_for("kis", acc, hist, "379810.KS", "99****99-01", nums) == 6
+    # 지운 계좌를 가리키는 번호는 무시
+    assert ib.account_for("kis", acc, hist, "379810.KS", "11****11-01", nums) == 6
+    assert ib.account_for("kis", acc, hist, "379810.KS", None, nums) == 6
+
+
+def test_learn_number_saves_only_changes(monkeypatch):
+    from lib import portfolio as pf
+    saved = []
+    monkeypatch.setattr(pf, "set_setting", lambda k, v: saved.append((k, v)))
+    nums = ib.learn_number({"43****26-22": 7}, "43****26-22", 7)
+    assert saved == [] and nums == {"43****26-22": 7}
+    nums = ib.learn_number(nums, "64****95-22", 6)
+    assert saved == [(ib.NUMBERS_KEY, {"43****26-22": 7, "64****95-22": 6})]
+    assert ib.learn_number(nums, None, 6) == nums and len(saved) == 1

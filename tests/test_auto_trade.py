@@ -32,6 +32,7 @@ def test_default_date():
     ((date(2026, 12, 16), "nh_gold", "360750.KS", "buy", 3, "close"), TUE_10, "금현물 계좌는"),
     ((date(2026, 12, 16), "kis_pension", "", "buy", 3, "close"), TUE_10, "종목코드 6자리"),
     ((date(2026, 12, 16), "kis_pension", "069500", "buy", 1.5, "close"), TUE_10, "정수"),
+    ((date(2026, 12, 16), "kis_pension2", "069500", "buy", 2, "close"), TUE_10, None),
 ])
 def test_validate(args, now, err):
     got = at.validate(*args, now=now)
