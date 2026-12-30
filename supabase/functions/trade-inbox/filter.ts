@@ -38,3 +38,18 @@ export function judge(source: string, title: string, body: string): Verdict {
   if (broker && !broker.test(text)) return { action: "hold", reason: "증권사 이름·체결 말을 못 찾음" };
   return { action: "hold", reason: "체결·배당 말을 못 찾음" };
 }
+
+/** 알림에 적힌 (가려진) 계좌번호. 예: "*계좌번호:12****34-01" → "12****34-01". 없으면 "". */
+export function accountNo(text: string): string {
+  return text.match(/계좌\s*번호\s*[:：]?\s*([0-9*][0-9*\-]*[0-9*])/)?.[1] ?? "";
+}
+
+/**
+ * 내 자산이 아닌 계좌(예: 가족 계좌)의 알림이면 '자동 거름' 사유를, 아니면 ""를 돌려준다.
+ * skip은 app_settings의 inbox_skip_accounts 값 {계좌번호: 이름}. 저장소가 공개라 번호는 코드에 두지 않는다.
+ */
+export function skipReason(text: string, skip: unknown): string {
+  const no = accountNo(text);
+  if (!no || !skip || typeof skip !== "object" || !Object.hasOwn(skip, no)) return "";
+  return `거르기로 한 계좌: ${String((skip as Record<string, unknown>)[no])}`;
+}
