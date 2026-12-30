@@ -227,3 +227,42 @@ def test_learn_number_saves_only_changes(monkeypatch):
     nums = ib.learn_number(nums, "64****95-22", 6)
     assert saved == [(ib.NUMBERS_KEY, {"43****26-22": 7, "64****95-22": 6})]
     assert ib.learn_number(nums, None, 6) == nums and len(saved) == 1
+
+
+SPYM_SELL = ("메리츠증권\n[메리츠증권] 해외주식 주문체결 안내\n\n계좌번호 : 11****11-01\n"
+             "종목명 : SS SPDR PORTFOLIO S&P 500(SPYM)\n매매구분 : 매도\n체결단가 : USD 80.0000\n"
+             "주문수량 : 12주\n체결수량 : 12주\n체결금액 : USD 960.00\n체결일자 : 12/28")
+WITH_INDEX = pd.concat([ASSETS, pd.DataFrame([
+    {"symbol": "^GSPC", "name": "S&P 500", "currency": "USD"},
+    {"symbol": "SPYM", "name": "SPDR Portfolio S&P 500 ETF", "currency": "USD"},
+    {"symbol": "0025N0.KS", "name": "TIGER TDF2045 Qualifying", "currency": "KRW"},
+])], ignore_index=True)
+
+
+def test_parse_prefers_ticker_over_index_name():
+    """실제 메리츠 알림 형식(값은 바꿈): 관심종목의 지수 'S&P 500'(^GSPC)이 아니라 괄호 안 티커 SPYM으로 잡는다."""
+    g = ib.parse(None, SPYM_SELL, "meritz", WITH_INDEX, datetime(2026, 12, 29, 6, 0, tzinfo=ib.KST))
+    assert (g["side"], g["symbol"], g["quantity"], g["price"]) == ("sell", "SPYM", 12, 80)
+    div = "[메리츠증권] 해외주식 분배금 입금 안내\n종목명 : SS SPDR PORTFOLIO S&P 500 (SPYM)\n세후금액 : USD 5.00"
+    assert ib.parse(None, div, "meritz", WITH_INDEX, GOT)["symbol"] == "SPYM"
+    assert ib.match_symbol(SPYM_SELL.replace("\n", " "), WITH_INDEX) == "SPYM"      # 줄바꿈 없이 와도
+    assert ib.match_symbol("*종목명:TIGER TDF2045 적격(0025N0)\n*체결수량:81주", WITH_INDEX) == "0025N0.KS"
+
+
+def test_unregistered_code_is_left_blank_and_index_never_matches():
+    no_spym = WITH_INDEX[WITH_INDEX["symbol"] != "SPYM"]
+    assert ib.match_symbol(SPYM_SELL, no_spym) is None
+    assert ib.match_symbol("S&P 500 매수 체결", no_spym) is None
+    assert ib.match_symbol("*종목명:TIGER 미국S&P500 다른ETF(999999)\n*체결수량:1주", WITH_INDEX) is None
+    # 괄호가 코드가 아니면(환헤지·합성) 예전처럼 이름으로 찾는다
+    assert ib.match_symbol("* 종목명 : TIGER 미국S&P500(H)\n* 입금액 : 100원", WITH_INDEX) == "360750.KS"
+
+
+def test_inbox_warns_when_selling_more_than_held():
+    seed()
+    fakes.TABLES["trade_inbox"] += [
+        {"id": 1, "received_at": "2026-12-28T21:00:00+00:00", "source": "meritz", "title": None, "body": SPYM_SELL,
+         "status": "pending", "transaction_id": None, "handled_at": None}]
+    at = run("portfolio")
+    assert not at.exception
+    assert any("보유 기록(10)보다 많이" in w.value for w in at.warning)

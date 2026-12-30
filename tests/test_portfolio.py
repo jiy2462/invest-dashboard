@@ -497,3 +497,24 @@ def test_month_end_summary_saves_snapshot():
     assert not at.exception
     at.segmented_control(key="snap-view").set_value("자산군별").run()
     assert not at.exception
+
+
+def _t(i, d, sym, side, q):
+    return {"id": i, "trade_date": d, "account_id": 1, "symbol": sym, "side": side, "quantity": q, "price": 10,
+            "currency": "KRW", "fee": 0, "fx_rate": None, "memo": None}
+
+
+def test_oversold_finds_wrong_symbol_sell_but_not_rounding():
+    tx = pd.DataFrame([_t(1, "2026-01-01", "SPYM", "buy", 12), _t(2, "2026-02-01", "^GSPC", "sell", 12),
+                       _t(3, "2026-01-01", "MSFT", "buy", 6.5493294), _t(4, "2026-02-01", "MSFT", "sell", 6.549752),
+                       _t(5, "2026-01-01", "QQQM", "buy", 5), _t(6, "2026-02-01", "QQQM", "sell", 5)])
+    assert pf.oversold(tx) == {"^GSPC": 12.0}
+    assert not pf.tradable("^GSPC") and not pf.tradable("GC=F") and pf.tradable("BTC-KRW")
+
+
+def test_page_warns_about_sell_without_buy():
+    seed()
+    fakes.TABLES["transactions"].append(_t(9, "2026-07-01", "^GSPC", "sell", 3))
+    at = run("portfolio")
+    assert not at.exception
+    assert any("산 기록보다 판 기록이 더 많은" in w.value for w in at.warning)
