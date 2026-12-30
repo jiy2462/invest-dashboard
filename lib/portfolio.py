@@ -342,6 +342,33 @@ def is_dust(qty: float, price: float | None = None, fx: float | None = None) -> 
     return bool(np.isfinite(value_krw)) and value_krw < DUST_KRW
 
 
+def tradable(symbol) -> bool:
+    """사고팔 수 있는 종목인지. 지수(^GSPC)·선물(GC=F)은 관심종목·지표용이라 거래 기록에 쓰지 않는다."""
+    s = str(symbol)
+    return not (s.startswith("^") or s.endswith("=F"))
+
+
+def oversold(tx: pd.DataFrame) -> dict[str, float]:
+    """산 기록보다 더 많이 판 종목 → 보유 수량을 넘겨 판 수량.
+
+    compute_positions는 이런 매도를 보유 수량까지만 반영하고 나머지는 버리므로, 종목을 잘못 고른 매도나
+    빠진 매수가 있으면 조용히 틀린다. 화면에서 알려 주려고 찾는다. 끝자리 반올림 차이(산 수량의 0.1% 이하)는 뺀다."""
+    held: dict[str, float] = {}
+    bought: dict[str, float] = {}
+    over: dict[str, float] = {}
+    for _, t in normalize_tx(tx).iterrows():
+        sym, q = t["symbol"], float(t["quantity"])
+        if t["side"] == "buy":
+            held[sym] = held.get(sym, 0.0) + q
+            bought[sym] = bought.get(sym, 0.0) + q
+        elif t["side"] == "sell":
+            left = held.get(sym, 0.0) - q
+            if left < 0:
+                over[sym] = over.get(sym, 0.0) - left
+            held[sym] = max(left, 0.0)
+    return {s: q for s, q in over.items() if q > max(QTY_EPS, bought.get(s, 0.0) * 0.001)}
+
+
 def compute_positions(tx: pd.DataFrame, current_fx: dict[str, float] | None = None
                       ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """거래내역 → (종목별 보유 현황, 실현 이벤트(매도·배당) 목록).

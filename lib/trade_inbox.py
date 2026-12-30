@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 
 from lib.db import get_client
+from lib.portfolio import tradable
 
 KST = timezone(timedelta(hours=9))
 SOURCES = {"upbit": "업비트", "kis": "한국투자증권", "meritz": "메리츠증권", "nh": "NH투자증권", "other": "기타"}
@@ -117,10 +118,28 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFC", str(s))).upper()
 
 
+NOT_CODES = {"H", "UH", "TR", "PR"}      # 종목 이름 끝 괄호지만 코드가 아닌 것: 환헤지·총수익 표시
+
+
+def named_code(text: str) -> str | None:
+    """'종목명 : SS SPDR PORTFOLIO S&P 500(SPYM)' 처럼 종목명 줄 끝 괄호에 적힌 티커·종목코드. 없으면 None."""
+    m = re.search(r"종\s*목\s*명\s*[:：]\s*([^\n]*?)(?=\s*(?:매매\s*구분|\*|세후|$))", text, re.M)
+    codes = re.findall(r"\(\s*([A-Z][A-Z.\-]{0,5}|[0-9][0-9A-Z]{5})\s*\)\s*$", m.group(1).upper()) if m else []
+    return codes[0] if codes and codes[0] not in NOT_CODES else None
+
+
 def match_symbol(text: str, assets: pd.DataFrame) -> str | None:
-    """알림 글에서 이미 등록된 종목을 찾는다: 이름(긴 것부터) → 티커 → 6자리 종목코드 → 코인 기호."""
+    """알림 글에서 이미 등록된 종목을 찾는다: 종목명 줄 괄호 안 코드 → 이름(긴 것부터) → 티커 → 6자리 종목코드 → 코인 기호.
+
+    지수·선물은 사고팔 수 없으므로 후보에서 뺀다. 종목명 줄에 코드가 분명히 적혀 있는데 등록된 종목이 아니면
+    이름이 비슷한 다른 종목으로 넘겨짚지 않고 비워 둔다(사람이 고른다)."""
+    if not assets.empty:
+        assets = assets[assets["symbol"].map(tradable)]
     if assets.empty:
         return None
+    code = named_code(text)
+    if code:
+        return next((str(s) for s in assets["symbol"] if code in (str(s).upper(), str(s).upper().split(".")[0])), None)
     flat = _norm(text)
     named = sorted(((str(n), s) for s, n in zip(assets["symbol"], assets["name"]) if isinstance(n, str) and n),
                    key=lambda x: -len(x[0]))

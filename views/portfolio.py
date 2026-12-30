@@ -124,6 +124,7 @@ in_krw = f2.toggle("원화로 보기", value=False, help="끄면 종목 통화 �
 tx = tx_all[tx_all["account_id"].isin(sel_acc)] if sel_acc else tx_all
 cash = cash_all if not sel_acc else cash_all[cash_all["account_id"].isin(sel_acc)]
 positions, events = pf.compute_positions(tx, fx)
+positions_all = pf.compute_positions(tx_all, fx)[0] if sel_acc else positions     # 계좌 필터와 상관없는 전체 보유
 valued = pf.value_positions(positions, prices, fx)
 month_buys = pf.month_buys_by_class(tx, asset_class, today, fx)
 summary = pf.class_summary(valued, asset_class, cash, targets, fx, goal_total or None, month_buys)
@@ -159,7 +160,7 @@ def pick_symbol(prefix: str, allow_none: bool = False):
     """종목 고르기: 이미 있는 종목, 새 종목 검색, 티커 없는 자산 직접 등록. (티커, 통화, 새 종목 정보)
 
     allow_none이면 맨 앞에 '종목을 골라 주세요'를 둬서, 아무것도 안 고른 상태로 시작할 수 있다."""
-    known = list(assets["symbol"])
+    known = [s for s in assets["symbol"] if pf.tradable(s)]     # 지수·선물은 거래 기록에 쓰지 않는다
     pick = st.selectbox("종목", ([None] if allow_none else []) + known + [NEW_SEARCH, NEW_MANUAL], key=f"{prefix}-symbol",
                         format_func=lambda s: "종목을 골라 주세요" if s is None else {
                             NEW_SEARCH: "➕ 새 종목 검색", NEW_MANUAL: "➕ 티커 없는 자산 직접 등록"}.get(
@@ -233,6 +234,11 @@ WEIGHT = st.column_config.NumberColumn(format="%.1f%%")
 # ── 보유 현황 ───────────────────────────────────────────────
 with tab_hold:
     held = valued[valued["quantity"] > 0].copy() if not valued.empty else valued
+    over = pf.oversold(tx_all)
+    if over:
+        st.warning("산 기록보다 판 기록이 더 많은 종목이 있어요: "
+                   + ", ".join(f"{name_of(s)} {q:,.6g}" for s, q in over.items())
+                   + ". 매도의 종목을 잘못 골랐거나 매수 기록이 빠졌을 수 있어요. ‘매도·배당·거래 내역’ 탭에서 확인해 주세요.")
     if total_value > 0:
         g1, g2 = st.columns([3, 2])
         by = g2.radio("구성 비율", ["자산군별", "종목별"], horizontal=True, key="pie-by")
@@ -836,6 +842,11 @@ with tab_inbox:
             if i_ccy != "KRW":
                 i_fx = c4.number_input(f"환율 (원/{i_ccy})", min_value=0.0, value=float(fx.get(i_ccy, 0.0)), step=1.0,
                                        format="%.2f", key=f"{p}-fx")
+            if i_side == "sell" and i_sym:
+                i_held = float(positions_all.set_index("symbol")["quantity"].get(i_sym, 0.0))
+                if i_qty > i_held + 1e-9:
+                    st.warning(f"이 종목의 보유 기록({i_held:g})보다 많이 파는 알림이에요. 종목이 맞는지, "
+                               "아직 안 넣은 매수 알림이 있는지 확인해 주세요.")
             i_ok = bool(i_sym) and i_price > 0 and (i_side == "dividend" or i_qty > 0)
             b1, b2 = st.columns(2)
             if b1.button("거래내역에 넣기", type="primary", disabled=not i_ok, key=f"{p}-save", width="stretch"):
