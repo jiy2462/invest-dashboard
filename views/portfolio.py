@@ -885,8 +885,8 @@ with tab_inbox:
                 }), hide_index=True, width="stretch")
                 ignored = done[done["status"] == "ignored"]
                 if not ignored.empty:
-                    st.caption("‘자동 거름’은 증권사 알림인데 체결·배당 말을 못 찾아 대기함에 안 올린 거예요. "
-                               "체결 알림이 여기 있으면 아래에서 되돌려 주세요.")
+                    st.caption("‘자동 거름’은 체결·배당 말을 못 찾았거나, 거르기로 한 계좌(내 자산이 아닌 계좌)라서 대기함에 안 올린 알림이에요. "
+                               "넣어야 할 체결 알림이 여기 있으면 아래에서 되돌려 주세요.")
                     back = st.selectbox("무시한 알림 되돌리기", list(ignored["id"]), key="ib-restore",
                                         format_func=lambda i: str(ignored.set_index("id").loc[i, "body"])[:40])
                     if st.button("대기함으로 되돌리기", key="ib-restore-btn"):

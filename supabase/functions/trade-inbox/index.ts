@@ -5,7 +5,7 @@
 // 회사: JSON "source" 또는 주소 끝 `&source=upbit|kis|meritz|nh` (없으면 내용으로 짐작).
 // 본문: JSON {"title": "...", "subtitle": "...", "body": "..."} / 폼 / 그냥 글자 모두 받는다.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { judge } from "./filter.ts";
+import { judge, skipReason } from "./filter.ts";
 
 const SOURCES: [RegExp, string][] = [
   [/업비트|upbit/i, "upbit"],
@@ -83,12 +83,18 @@ Deno.serve(async (req: Request) => {
     keys: Object.keys(data), length: (title + body).length, preview: (title + " | " + body).slice(0, 80),
   }));
   if (verdict.action === "drop") return reply(200, { ok: true, skipped: true, reason: verdict.reason });
-  const held = verdict.action === "hold";
-  if (held) raw.skip_reason = verdict.reason;
 
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
     auth: { persistSession: false },
   });
+
+  // 내 자산이 아닌 계좌의 알림은 대기함에 올리지 않고 '자동 거름'으로 둔다. 설정을 못 읽으면 거르지 않는다.
+  const { data: setting, error: settingError } = await db.from("app_settings").select("value")
+    .eq("key", "inbox_skip_accounts").maybeSingle();
+  if (settingError) console.log(JSON.stringify({ skip_accounts_error: settingError.message }));
+  const reason = skipReason([title, body].join("\n"), setting?.value) || verdict.reason;
+  const held = reason !== undefined;
+  if (held) raw.skip_reason = reason;
 
   // 같은 알림이 10분 안에 또 오면 한 번만 저장한다.
   const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
