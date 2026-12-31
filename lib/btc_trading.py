@@ -14,12 +14,16 @@
 - ny : 미국 정규장 마감(뉴욕 16:00, 서머타임 자동 반영) 기준. 야후 1시간봉으로 만들며 최근 약 2년만
        있어서, 그 전은 UTC 일봉으로 잇는다.
 
+백테스트는 '보유하지 않는 동안 현금을 단기예금에 넣어 둔 경우'도 함께 계산한다. 금리는 CD 91일
+(data/kr_cd91_monthly.csv 월평균 + 최근은 네이버 일별) 또는 직접 입력한 값이다.
+
 설정은 app_settings 한 줄(key=btc_trading)에 저장한다.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -27,7 +31,7 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 
-from lib import charting, live_quote
+from lib import charting, kr_rates, live_quote
 from lib.db import get_client
 
 KEY = "btc_trading"
@@ -37,7 +41,11 @@ US_CLOSE = time(16, 0)
 
 SYMBOLS = {"BTC-USD": "비트코인 (달러)", "BTC-KRW": "비트코인 (원화)"}
 BASIS = {"utc": "UTC 0시 마감 (한국 오전 9시)", "ny": "미국 장마감 (뉴욕 16시)"}
-DEFAULTS = {"symbol": "BTC-USD", "buy_n": 40, "sell_n": 20, "basis": "utc", "fee_pct": 0.05}
+CASH_RATES = {"cd91": "CD 91일 금리 (그때그때 실제 금리)", "manual": "직접 입력 (기간 내내 같은 금리)"}
+INTEREST_TAX = 0.154  # 이자소득세 14% + 지방소득세 1.4%
+CD91_CSV = Path(__file__).resolve().parent.parent / "data" / "kr_cd91_monthly.csv"
+DEFAULTS = {"symbol": "BTC-USD", "buy_n": 40, "sell_n": 20, "basis": "utc", "fee_pct": 0.05,
+            "cash_rate": "cd91", "cash_pct": 2.5, "cash_tax": True}
 
 
 # ── 설정 ───────────────────────────────────────────────────
@@ -50,6 +58,10 @@ def clean(cfg: dict | None) -> dict:
     out["buy_n"] = int(min(max(int(out["buy_n"]), 2), 365))
     out["sell_n"] = int(min(max(int(out["sell_n"]), 2), 365))
     out["fee_pct"] = float(min(max(float(out["fee_pct"]), 0.0), 5.0))
+    out["cash_pct"] = float(min(max(float(out["cash_pct"]), 0.0), 20.0))
+    out["cash_tax"] = bool(out["cash_tax"])
+    if out["cash_rate"] not in CASH_RATES:
+        out["cash_rate"] = DEFAULTS["cash_rate"]
     if out["symbol"] not in SYMBOLS:
         out["symbol"] = DEFAULTS["symbol"]
     if out["basis"] not in BASIS:
@@ -163,6 +175,50 @@ def next_close(basis: str, now: datetime | None = None) -> datetime:
     return datetime.combine(utc.date() + timedelta(days=1), time(0), tzinfo=timezone.utc).astimezone(KST)
 
 
+# ── 예금 금리 ───────────────────────────────────────────────
+def cd91_monthly() -> pd.Series:
+    """CD 91일 금리 월평균(연 %, 2014-01~2026-11). 날짜는 그달 1일.
+
+    출처: OECD, FRED IR3TIB01KRM156N (한국 3개월 금리).
+    """
+    df = pd.read_csv(CD91_CSV)
+    return pd.Series(df["pct"].astype(float).to_numpy(), index=pd.to_datetime(df["month"], format="%Y-%m"))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_cd91() -> pd.Series:
+    """CD 91일 금리(연 %). 최근 약 300거래일은 네이버 일별 고시값, 그 전은 월평균.
+
+    네이버를 못 받으면 월평균만 쓰고, 마지막 달 뒤로는 마지막 값이 이어진다.
+    """
+    monthly = cd91_monthly()
+    try:
+        recent = kr_rates.fetch("ecos:CD91")["Close"].dropna()
+    except Exception:
+        return monthly
+    if recent.empty:
+        return monthly
+    return pd.concat([monthly[monthly.index < recent.index[0]], recent])
+
+
+def deposit_rate(cfg: dict) -> pd.Series | float:
+    """설정에 맞는 예금 금리(연 %). 세금을 빼기로 했으면 세후 금리."""
+    keep = 1 - INTEREST_TAX if cfg["cash_tax"] else 1.0
+    return (cfg["cash_pct"] if cfg["cash_rate"] == "manual" else fetch_cd91()) * keep
+
+
+def deposit_returns(rate: pd.Series | float, index: pd.DatetimeIndex) -> tuple[pd.Series, pd.Series]:
+    """(전날 종가~그날 종가 사이에 붙는 이자율, 그 구간에 적용한 연 금리 %). 연 금리를 날짜 수만큼 복리로 나눈다."""
+    if isinstance(rate, pd.Series):
+        r = rate.sort_index()
+        annual = r.reindex(r.index.union(index)).ffill().reindex(index).bfill()
+    else:
+        annual = pd.Series(float(rate), index=index)
+    annual = annual.shift(1).bfill()  # 어제 종가에 넣은 돈은 어제 금리로 불어난다
+    days = index.to_series().diff().dt.days.fillna(0)
+    return (1 + annual / 100) ** (days / 365) - 1, annual
+
+
 # ── 신호 ───────────────────────────────────────────────────
 def positions(buy: pd.Series, sell: pd.Series, start=None) -> pd.Series:
     """마지막 신호를 따르는 보유 상태(1=보유, 0=현금). start 이전은 현금으로 두고 그날부터 따진다."""
@@ -245,11 +301,14 @@ def status(sig: pd.DataFrame, partial: bool, buy_n: int, sell_n: int) -> Status:
 
 
 # ── 백테스트 ───────────────────────────────────────────────
+WITH_DEPOSIT = "전략 + 예금 이자"
+
+
 @dataclass
 class Result:
-    equity: pd.DataFrame          # 전략 / 보유 (시작=1)
+    equity: pd.DataFrame          # 전략 / (전략 + 예금 이자) / 보유 (시작=1)
     trades: pd.DataFrame
-    stats: dict[str, dict]        # {"전략": {...}, "그냥 보유": {...}}
+    stats: dict[str, dict]        # {"전략": {...}, "그냥 보유": {...}}, 예금 금리를 주면 "전략 + 예금 이자"도
 
 
 def _stats(eq: pd.Series, exposure: float | None = None) -> dict:
@@ -264,8 +323,12 @@ def _stats(eq: pd.Series, exposure: float | None = None) -> dict:
     return out
 
 
-def backtest(sig: pd.DataFrame, start=None, fee_pct: float = 0.05) -> Result:
-    """신호가 난 날 종가에 사고판다고 보고 계산한다. 수수료는 한 번 사고팔 때마다 fee_pct%씩."""
+def backtest(sig: pd.DataFrame, start=None, fee_pct: float = 0.05,
+             deposit: pd.Series | float | None = None) -> Result:
+    """신호가 난 날 종가에 사고판다고 보고 계산한다. 수수료는 한 번 사고팔 때마다 fee_pct%씩.
+
+    deposit(연 %)을 주면 보유하지 않는 날마다 그 금리로 이자가 붙는 '전략 + 예금 이자'를 함께 계산한다.
+    """
     s = sig if start is None else sig[sig.index >= pd.Timestamp(start)]
     if len(s) < 2:
         raise ValueError("기간이 너무 짧아요.")
@@ -276,7 +339,17 @@ def backtest(sig: pd.DataFrame, start=None, fee_pct: float = 0.05) -> Result:
     fee = fee_pct / 100
     strat = ((1 + held * ret) * (1 - fee * trade)).cumprod()
     hold = s["Close"] / s["Close"].iloc[0]
-    equity = pd.DataFrame({"전략": strat, "그냥 보유": hold})
+    curves, dstats = {"전략": strat}, None
+    if deposit is not None:
+        interest, annual = deposit_returns(deposit, s.index)
+        with_dep = ((1 + held * ret + (1 - held) * interest) * (1 - fee * trade)).cumprod()
+        curves[WITH_DEPOSIT] = with_dep
+        idle = (held == 0) & (np.arange(len(s)) > 0)  # 첫날은 아직 이자가 붙을 구간이 없다
+        dstats = _stats(with_dep, exposure=float(held.mean()))
+        dstats.update(idle_days=int(s.index.to_series().diff().dt.days[idle].sum()),
+                      avg_rate=float(annual[idle].mean()) if idle.any() else None,
+                      gain=float(with_dep.iloc[-1] / strat.iloc[-1] - 1))
+    equity = pd.DataFrame({**curves, "그냥 보유": hold})
 
     rows = []
     entry = None
@@ -305,7 +378,10 @@ def backtest(sig: pd.DataFrame, start=None, fee_pct: float = 0.05) -> Result:
                   win_rate=float((done["수익률"] > 0).mean()) if len(done) else None,
                   avg_win=float(done.loc[done["수익률"] > 0, "수익률"].mean()) if (done["수익률"] > 0).any() else None,
                   avg_loss=float(done.loc[done["수익률"] <= 0, "수익률"].mean()) if (done["수익률"] <= 0).any() else None)
-    return Result(equity=equity, trades=trades, stats={"전략": sstats, "그냥 보유": _stats(hold, exposure=1.0)})
+    stats = {"전략": sstats, "그냥 보유": _stats(hold, exposure=1.0)}
+    if dstats is not None:
+        stats[WITH_DEPOSIT] = dstats
+    return Result(equity=equity, trades=trades, stats=stats)
 
 
 def grid(df: pd.DataFrame, start, fee_pct: float, buys=(20, 30, 40, 55, 70), sells=(10, 15, 20, 30)) -> pd.DataFrame:

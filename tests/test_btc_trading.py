@@ -99,7 +99,48 @@ def test_next_close_in_kst():
 
 def test_settings_are_cleaned():
     cfg = bt.clean({"buy_n": 0, "sell_n": "25", "symbol": "DOGE", "basis": "x", "fee_pct": -1})
-    assert cfg == {"symbol": "BTC-USD", "buy_n": 2, "sell_n": 25, "basis": "utc", "fee_pct": 0.0}
+    assert cfg == {"symbol": "BTC-USD", "buy_n": 2, "sell_n": 25, "basis": "utc", "fee_pct": 0.0,
+                   "cash_rate": "cd91", "cash_pct": 2.5, "cash_tax": True}
+    bad = bt.clean({"cash_rate": "x", "cash_pct": 99, "cash_tax": 0})
+    assert (bad["cash_rate"], bad["cash_pct"], bad["cash_tax"]) == ("cd91", 20.0, False)
+
+
+def test_deposit_interest_only_while_in_cash():
+    closes = [10, 10, 10, 12, 15, 9, 9, 9]
+    sig = bt.compute_signals(frame(closes), buy_n=3, sell_n=2)  # 4일 종가에 사서 6일 종가에 판다
+    res = bt.backtest(sig, fee_pct=0.0, deposit=3.65)
+    day = 1.0365 ** (1 / 365)
+    dep = res.equity[bt.WITH_DEPOSIT]
+    assert dep.iloc[3] == pytest.approx(day ** 3)               # 1일→4일 3일치
+    assert dep.iloc[5] == pytest.approx(day ** 3 * 9 / 12)      # 보유 중에는 이자 없음
+    assert dep.iloc[-1] == pytest.approx(day ** 5 * 9 / 12)     # 판 뒤 2일치
+    x = res.stats[bt.WITH_DEPOSIT]
+    assert x["idle_days"] == 5 and x["avg_rate"] == pytest.approx(3.65)
+    assert x["gain"] == pytest.approx(day ** 5 - 1)
+    # 기존 전략 숫자는 그대로
+    pd.testing.assert_series_equal(res.equity["전략"], bt.backtest(sig, fee_pct=0.0).equity["전략"])
+    assert bt.WITH_DEPOSIT not in bt.backtest(sig).stats
+
+
+def test_deposit_counts_missing_days_and_changing_rates():
+    idx = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-05"])
+    r, annual = bt.deposit_returns(pd.Series([2.0, 4.0], index=pd.to_datetime(["2025-12-01", "2026-01-02"])), idx)
+    assert list(annual) == [2.0, 2.0, 4.0]                      # 금리가 바뀐 날 종가부터 새 금리
+    assert r.iloc[0] == 0 and r.iloc[2] == pytest.approx(1.04 ** (3 / 365) - 1)
+
+
+def test_cd91_uses_recent_daily_then_monthly(monkeypatch):
+    monthly = bt.cd91_monthly()
+    assert monthly.index[0] == pd.Timestamp("2014-01-01") and monthly.between(0.3, 6).all()
+    assert len(monthly) == len(pd.date_range(monthly.index[0], monthly.index[-1], freq="MS"))
+    pd.testing.assert_series_equal(bt.fetch_cd91(), monthly)    # 네이버가 막히면 월평균만
+    bt.fetch_cd91.clear()
+    live = pd.DataFrame({"Close": [3.3, 3.4]}, index=pd.to_datetime(["2026-10-15", "2026-12-30"]))
+    monkeypatch.setattr(bt.kr_rates, "fetch", lambda s: live)
+    got = bt.fetch_cd91()
+    assert got.iloc[-1] == 3.4 and got.index.is_monotonic_increasing and pd.Timestamp("2026-11-01") not in got.index
+    cfg = bt.clean({"cash_rate": "manual", "cash_pct": 2.0})
+    assert bt.deposit_rate(cfg) == pytest.approx(2.0 * 0.846)
 
 
 def test_gap_days():
@@ -114,6 +155,10 @@ def test_page_renders_and_saves_settings():
     assert "매수선" in md and "매도선" in md
     assert any("이 전략으로 했다면" == s.value for s in at.subheader)
     assert len(at.get("plotly_chart")) == 2
+    table = [d.value for d in at.dataframe if "구분" in d.value][0]
+    assert list(table["구분"]) == ["전략 + 예금 이자", "전략 (이자 없음)", "그냥 보유"]
+    assert table["누적"].iloc[0] > table["누적"].iloc[1]
+    assert any("CD 91일 금리, 세금 15.4% 뺀 값" in c.value for c in at.caption)
     # 조합 비교
     [b for b in at.button if b.key == "btc_grid"][0].click().run()
     assert not at.exception
@@ -121,8 +166,11 @@ def test_page_renders_and_saves_settings():
     # 설정 저장 → 미국 장마감 기준 · 55/20
     at.selectbox[1].set_value("ny")
     at.number_input[0].set_value(55)
+    at.selectbox[2].set_value("manual")
     at.button(key="FormSubmitter:btc_cfg-저장").click().run()
     assert not at.exception, at.exception
     saved = fakes.TABLES["app_settings"][0]
     assert saved["key"] == "btc_trading" and saved["value"]["buy_n"] == 55 and saved["value"]["basis"] == "ny"
+    assert saved["value"]["cash_rate"] == "manual" and saved["value"]["cash_tax"] is True
+    assert any("직접 입력한 금리" in c.value for c in at.caption)
     assert any("뉴욕 16시" in c.value for c in at.caption)

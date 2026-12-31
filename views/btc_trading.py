@@ -183,9 +183,9 @@ with ui.card("btc-bt"):
     start = d1.date_input("시작일", value=default_start, min_value=first, max_value=done.index[-1].date(),
                           key="btc_bt_start", format="YYYY-MM-DD")
     d2.caption(f"신호가 난 날 종가에 사고판다고 보고, 살 때·팔 때 각각 수수료 {cfg['fee_pct']:.2f}%를 빼요. "
-               "보유하지 않는 동안 현금 이자는 넣지 않았어요.")
+               f"**{bt.WITH_DEPOSIT}**는 보유하지 않는 동안 현금을 단기예금에 넣어 둔 경우예요.")
     try:
-        res = bt.backtest(done, start=start, fee_pct=cfg["fee_pct"])
+        res = bt.backtest(done, start=start, fee_pct=cfg["fee_pct"], deposit=bt.deposit_rate(cfg))
     except ValueError as e:
         st.info(str(e))
         res = None
@@ -199,10 +199,29 @@ with ui.card("btc-bt"):
             m3.metric("최대 낙폭", pct(sx["mdd"] * 100), f"그냥 보유 {pct(hx['mdd'] * 100)}", delta_color="off", delta_arrow="off")
             win = f"승률 {sx['win_rate'] * 100:.0f}%" if sx.get("win_rate") is not None else "완료된 매매 없음"
             m4.metric("매매 횟수", f"{sx['trades']}번", f"{win} · 보유 {sx['exposure'] * 100:.0f}%", delta_color="off", delta_arrow="off")
+        dx = res.stats[bt.WITH_DEPOSIT]
+        st.dataframe(pd.DataFrame([{"구분": name, "누적": x["total"] * 100, "연평균": x["cagr"] * 100,
+                                    "최대 낙폭": x["mdd"] * 100}
+                                   for name, x in ((bt.WITH_DEPOSIT, dx), ("전략 (이자 없음)", sx), ("그냥 보유", hx))]),
+                     hide_index=True, width="stretch", key="btc_compare", column_config={
+                         "누적": st.column_config.NumberColumn(format="%+.0f%%"),
+                         "연평균": st.column_config.NumberColumn(format="%+.1f%%"),
+                         "최대 낙폭": st.column_config.NumberColumn(format="%.1f%%")})
+        if dx["avg_rate"] is not None:
+            rate_name = "CD 91일 금리" if cfg["cash_rate"] == "cd91" else "직접 입력한 금리"
+            st.caption(f"현금으로 있던 {dx['idle_days']:,}일 동안 평균 연 {dx['avg_rate']:.2f}% 이자를 받아 "
+                       f"({rate_name}, {'세금 15.4% 뺀 값' if cfg['cash_tax'] else '세금 빼기 전'}) 최종 금액이 "
+                       f"{dx['gain'] * 100:.1f}% 많아져요. 판 날 바로 예금에 넣고 살 때 바로 뺀다고 본 값이라 "
+                       "실제 이자는 조금 더 적을 수 있어요."
+                       + ("" if krw else " 달러 시세 기준이라 환율 변동은 넣지 않았어요.")
+                       + " 금리는 맨 아래 '전략 설정'에서 바꿔요.")
         eq = res.equity
         fig = go.Figure()
+        fig.add_trace(go.Scatter(x=eq.index, y=eq[bt.WITH_DEPOSIT], name=bt.WITH_DEPOSIT,
+                                 line=dict(color=ui.GREEN, width=2)))
         fig.add_trace(go.Scatter(x=eq.index, y=eq["전략"], name="전략", line=dict(color=ui.BLUE, width=2)))
         fig.add_trace(go.Scatter(x=eq.index, y=eq["그냥 보유"], name="그냥 보유", line=dict(color=ui.GRAY, width=1.4)))
+        fig.update_traces(hovertemplate="%{y:.2f}배")
         fig.update_layout(height=300, margin=dict(l=8, r=8, t=8, b=8), hovermode="x unified",
                           legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom"),
                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
@@ -229,7 +248,7 @@ with ui.card("btc-bt"):
 
 with st.expander(f"다른 기간 조합과 비교 (지금 {B}/{S}일)"):
     st.caption("매수·매도 기간을 바꿨을 때 같은 시작일부터 연평균 수익률과 최대 낙폭이에요. 표에서 한 칸만 유독 "
-               "좋다면 우연일 수 있어요. 주변 값도 고르게 괜찮은 조합이 믿을 만해요.")
+               "좋다면 우연일 수 있어요. 주변 값도 고르게 괜찮은 조합이 믿을 만해요. 예금 이자는 넣지 않았어요.")
     if st.button("계산하기", key="btc_grid"):
         with st.spinner("계산 중…"):
             g = bt.grid(done, start, cfg["fee_pct"])
@@ -256,8 +275,17 @@ with st.expander("전략 설정"):
         buy_n = f3.number_input("매수 기간(일)", 2, 365, value=B, step=1)
         sell_n = f4.number_input("매도 기간(일)", 2, 365, value=S, step=1)
         fee = f5.number_input("수수료(%, 한쪽)", 0.0, 5.0, value=float(cfg["fee_pct"]), step=0.01, format="%.2f")
+        f6, f7 = st.columns([3, 2])
+        cash_rate = f6.selectbox("현금을 넣어 둘 예금 금리", list(bt.CASH_RATES),
+                                 index=list(bt.CASH_RATES).index(cfg["cash_rate"]), format_func=bt.CASH_RATES.get,
+                                 help="백테스트에서 비트코인을 들고 있지 않은 동안 받는 이자예요. CD 91일 금리는 은행 "
+                                      "3개월 예금과 비슷하게 움직이는 단기 금리라서 기본값으로 써요.")
+        cash_pct = f7.number_input("직접 입력할 금리(연 %)", 0.0, 20.0, value=float(cfg["cash_pct"]), step=0.1,
+                                   format="%.2f", help="왼쪽에서 '직접 입력'을 골랐을 때만 써요.")
+        cash_tax = st.checkbox("이자에서 세금 15.4% 빼기", value=cfg["cash_tax"])
         if st.form_submit_button("저장", type="primary", disabled=not db_ok):
-            bt.save_settings({"symbol": sym, "basis": basis, "buy_n": buy_n, "sell_n": sell_n, "fee_pct": fee})
+            bt.save_settings({"symbol": sym, "basis": basis, "buy_n": buy_n, "sell_n": sell_n, "fee_pct": fee,
+                              "cash_rate": cash_rate, "cash_pct": cash_pct, "cash_tax": cash_tax})
             st.toast("저장했어요.")
             st.rerun()
 
